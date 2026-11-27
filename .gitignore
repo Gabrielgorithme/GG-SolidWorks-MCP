@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+# Générés par build_mcpb.py : contiennent des chemins propres à la machine
+manifest.json
+*.mcpb
