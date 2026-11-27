@@ -44,3 +44,7 @@ Modifier `server.py` ne demande pas de réinstaller l'extension (elle pointe sur
 ## Sécurité
 
 `sw_run_script` exécute du code arbitraire avec les droits de ta session, comme une macro lancée à la main. Serveur local (stdio) uniquement : ne pas l'exposer sur un réseau.
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE). Libre d'utilisation, de copie et de modification.
