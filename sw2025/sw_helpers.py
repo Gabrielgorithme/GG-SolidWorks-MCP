@@ -2246,3 +2246,21 @@ def sketch_delete_unused(doc=None, sketches=None, dossiers=None, dry_run=True, k
         before["esquisses"].pop(n, None)
     out["verification"] = sketch_compare(before, after)
     return out
+
+
+# ---------------------------------------------------------------- boîte à outils CAO (cad_tools.py)
+# Ajout CAD-TOOLS (2026-12-03) : fonctions de session, contrôles, inventaire, usinabilité,
+# congés et chanfreins qui survivent à une modification. Rechargé avec ce fichier ;
+# après une modification de cad_tools.py seul, toucher ce fichier (os.utime).
+import importlib as _importlib
+import sys as _sys
+
+_here = os.path.dirname(os.path.abspath(__file__))
+if _here not in _sys.path:
+    _sys.path.insert(0, _here)
+import cad_tools as _cad_tools  # noqa: E402
+
+_cad_tools = _importlib.reload(_cad_tools)
+for _n in _cad_tools.__all__:
+    globals()[_n] = getattr(_cad_tools, _n)
+__all__ = __all__ + [n for n in _cad_tools.__all__ if n not in __all__]
