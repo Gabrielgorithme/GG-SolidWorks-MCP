@@ -561,6 +561,20 @@ def _build_server():
           external_refs(doc=None), world_point(comp, xyz), world_vector(comp, v), cylinders(comp),
           coaxial(comp_a, comp_b, tol=1e-5), snapshot_positions(), compare_positions(avant, apres),
           save_dirty(dry_run=False), timed("label") (with), tree(doc=None)
+        Esquisses (mode d'emploi : docs/SKETCH_METHOD.md ; rien n'est enregistré) :
+          sketch_audit(doc=None)                  : esquisses sous-contraintes modifiables
+          sketch_describe(doc, nom)               : cotes et relations d'une esquisse, en clair
+          sketch_define(doc=None, sketches=None)  : relations + cotes d'intention, une pièce par appel
+          sketch_spline_redraw(doc, nom, tol_mm)  : splines -> lignes et arcs tangents, puis contraint
+          sketch_snapshot(doc) / sketch_compare(avant, apres) : vérification avant / après
+          sketch_children(chemin_maitre, dossiers) : pièces dérivées d'un maître
+          sketch_children_snapshot(chemins) / sketch_children_compare(avant) : dérivées avant / après
+          sketch_usage(doc, dossiers)             : à quoi sert chaque esquisse (information)
+          sketch_delete_unused(doc, sketches, dossiers, dry_run=True) : seulement sur demande explicite
+        Règle esquisses : toute esquisse doit finir totalement contrainte, avec des cotes
+        d'intention de conception, via sketch_define (même une esquisse sans usage ; ne rien
+        supprimer). Jamais de cotation automatique en force (FullyDefineSketch...). Pas de
+        spline : la remplacer avec sketch_spline_redraw.
         Les méthodes s'appellent avec des parenthèses : doc.GetTitle(). Paramètres ByRef :
         `out` -> ne pas les passer ; `inout` -> passer une valeur (ex. 0). Les deux reviennent
         dans un tuple (retour, sortie1, ...) : ok, err, warn = doc.Save3(C.swSaveAsOptions_Silent, 0, 0).

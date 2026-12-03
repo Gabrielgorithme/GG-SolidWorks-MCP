@@ -71,6 +71,7 @@ Fonctions utilitaires préchargées ([sw_helpers.py](sw_helpers.py), aussi acces
 | `save_dirty(dry_run=False)` | enregistre les documents modifiés et nommés (pièces, puis assemblages, puis plans). Seulement avec l'accord de l'utilisateur. |
 | `timed("label")` | `with timed("scan"): ...` affiche la durée |
 | `tree(doc=None)` | le dict renvoyé par `sw_tree` |
+| `sketch_audit`, `sketch_define`, `sketch_spline_redraw`, `sketch_describe`, ... | esquisses totalement contraintes avec des cotes d'intention : voir [docs/SKETCH_METHOD.md](docs/SKETCH_METHOD.md) |
 
 Le module est rechargé automatiquement quand `sw_helpers.py` change : ajouter une fonction ne demande pas de redémarrer Claude Desktop.
 
