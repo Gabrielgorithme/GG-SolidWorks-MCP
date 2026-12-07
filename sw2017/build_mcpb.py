@@ -22,7 +22,7 @@ manifest = {
     "manifest_version": "0.3",
     "name": "solidworks",
     "display_name": "SolidWorks",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Pilotage de SolidWorks via l'API COM (script Python, ping, capture).",
     "author": {"name": "Gabrielgorithme"},
     "server": {
@@ -34,6 +34,9 @@ manifest = {
         {"name": "sw_ping", "description": "Vérifie que SolidWorks répond"},
         {"name": "sw_run_script", "description": "Exécute un script Python sur l'API SolidWorks"},
         {"name": "sw_screenshot", "description": "Capture de la vue active"},
+        {"name": "sw_job_result", "description": "Résultat d'un script passé en tâche de fond"},
+        {"name": "sw_tree", "description": "Audit du document actif en un appel (JSON)"},
+        {"name": "sw_api_lookup", "description": "Signatures de l'API SolidWorks installée"},
     ],
 }
 
@@ -45,6 +48,7 @@ out = os.path.join(here, "solidworks.mcpb")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(manifest_path, "manifest.json")
     z.write(server, "server.py")
+    z.write(os.path.join(here, "sw_helpers.py"), "sw_helpers.py")
 
 print("Généré :", out)
 print("Installation : Claude Desktop > Paramètres > Extensions > Paramètres avancés >")
