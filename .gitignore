@@ -4,3 +4,7 @@ __pycache__/
 # Générés par build_mcpb.py : contiennent des chemins propres à la machine
 manifest.json
 *.mcpb
+
+# Configuration locale des éclatés : chemins et codes propres à l'entreprise
+eclate_config.py
+*.bak

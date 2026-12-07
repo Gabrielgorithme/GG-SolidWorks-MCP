@@ -171,6 +171,52 @@ def _helpers(sw):
     return sw_helpers
 
 
+# ---------------------------------------------------------------- bibliothèques éclatés
+# Modules chargés dans chaque sw_run_script (rechargés s'ils changent). Copie à côté de server.py
+# en priorité (installée avec le serveur), sinon dossiers partagés listés dans la variable
+# d'environnement SW_ECLATE_DIRS (séparés par « ; »). Chaque dossier contient aussi son eclate_config.py.
+ECLATE_MODULES = ["eclate_lib", "eclate_auto"]
+ECLATE_DIRS = [HERE] + [d for d in os.environ.get("SW_ECLATE_DIRS", "").split(";") if d.strip()]
+_eclate = {}   # nom -> {"mod", "path", "mtime"} ; "err" -> dernier message
+
+
+def _eclate_mods(sw):
+    """Charge / recharge eclate_lib puis eclate_auto. Ne bloque jamais un script : un module
+    qui ne se charge pas est ignoré et son erreur gardée dans _eclate["err"]."""
+    import types
+    mods, errs = [], []
+    for name in ECLATE_MODULES:
+        path = next((os.path.join(d, name + ".py") for d in ECLATE_DIRS if os.path.isfile(os.path.join(d, name + ".py"))), None)
+        if path is None:
+            errs.append(f"{name}.py introuvable ({' ; '.join(ECLATE_DIRS)})")
+            continue
+        try:
+            mtime = os.path.getmtime(path)
+            cur = _eclate.get(name)
+            if cur is None or cur["path"] != path or cur["mtime"] != mtime or (name != ECLATE_MODULES[0] and _eclate.get("_reloaded")):
+                with open(path, encoding="utf-8") as f:
+                    src = f.read()
+                mod = types.ModuleType(name)
+                mod.__file__ = path
+                mod.swApp = sw
+                mod.state = _state["vars"]
+                sys.modules[name] = mod
+                exec(compile(src, path, "exec"), mod.__dict__)
+                _eclate[name] = {"mod": mod, "path": path, "mtime": mtime}
+                if name == ECLATE_MODULES[0]:
+                    _eclate["_reloaded"] = True
+            m = _eclate[name]["mod"]
+            m.swApp = sw
+            m.state = _state["vars"]
+            mods.append(m)
+        except Exception:
+            _eclate.pop(name, None)
+            errs.append(f"{name}.py ne se charge pas :\n" + traceback.format_exc())
+    _eclate["_reloaded"] = False
+    _eclate["err"] = "\n".join(errs) or None
+    return mods
+
+
 # ---------------------------------------------------------------- mode rapide
 def _fast_on(sw):
     """CommandInProgress + vue active figée. Renvoie la fonction qui rétablit tout."""
@@ -314,6 +360,19 @@ def _run_script(code, fast, out):
     }
     ns.update({name: getattr(h, name) for name in h.__all__})
     h.print = _print
+    mods = _eclate_mods(sw)
+    for m in mods:
+        # fonctions publiques (le g de eclate_lib accepte aussi des arguments : g(table, "Text", r, c))
+        ns.update({k: v for k, v in vars(m).items()
+                   if not k.startswith("_") and callable(v) and getattr(v, "__module__", "") == m.__name__})
+    if mods:
+        ns.update(L=mods[0], NUL=mods[0].NUL)
+        if len(mods) > 1:
+            ns["EA"] = mods[1]
+    else:
+        ns["L"] = None
+    if _eclate.get("err"):
+        out.write("[avertissement] " + _eclate["err"] + "\n")
     restore = _fast_on(sw) if fast else None
     try:
         exec(compile(code, "<sw_script>", "exec"), ns)
@@ -489,6 +548,13 @@ def _build_server():
           external_refs(doc=None), world_point(comp, xyz), world_vector(comp, v), cylinders(comp),
           coaxial(comp_a, comp_b, tol=1e-5), snapshot_positions(), compare_positions(avant, apres),
           save_dirty(dry_run=False), timed("label") (with), tree(doc=None)
+        Éclatés (eclate_lib.py, eclate_auto.py, installés à côté du serveur, rechargés si modifiés) :
+          eclate(csv=r"<dossier ou .csv X3>") : chemin rapide complet (assemblage actif -> plan),
+            puis ec_redo(order=, front=, base=, gap=), ec_cell(nom, variante=...), eclate(start="top") ;
+          g(obj, nom, *args), setp, save, getprop, open_doc, activate, read_x3, read_drawing,
+          asm_components, set_cfg_props, exclude, hide_in_view, fix_sheet, link_title, new_bom,
+          bom_rows, fill_bom, balloons, arrange_row, static_balloon, note_points,
+          rename_drawing, snap ; NUL = objet vide ; modules : L (eclate_lib), EA (eclate_auto).
         Vérifier qu'une méthode existe dans l'API 2017 avec sw_api_lookup. Unités API : m, rad.
 
         fast=True (défaut) : CommandInProgress + vue figée pendant le script (beaucoup plus
