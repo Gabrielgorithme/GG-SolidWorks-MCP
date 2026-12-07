@@ -26,7 +26,7 @@ ERP_SKIP_PREFIXES = []
 RECEIVER_NAMES = []
 
 # Références fournisseurs traitées comme des vis
-SCREW_LIKE = []
+SCREW_LIKE = []   # références fournisseur de visserie sans « VIS » dans le nom ; les poussoirs sont aussi reconnus par CODE ERP / DESIGNATION / NT
 
 # Mots-clés fournisseurs ajoutés aux concepts de rapprochement (voir _CONCEPTS dans eclate_auto.py)
 CONCEPT_EXTRA = {}   # ex. {"LED": ["REF-FOURNISSEUR"]}

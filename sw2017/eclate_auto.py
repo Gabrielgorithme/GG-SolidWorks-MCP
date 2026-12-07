@@ -9,7 +9,7 @@ dans sw_run_script, appeler directement  eclate(csv=r"<dossier ou fichier csv>")
 Rapport : lignes « A REVOIR » (va dans la note du plan) et « ATTENTION » (pour Gabriel).
 Contexte gardé dans state["ec"] : reprise avec eclate(start="<étape>"), ec_redo(...), ec_cell(...).
 """
-import os, io, csv as _csv, time, math, traceback
+import os, io, csv as _csv, time, math, traceback, re as _re
 import pythoncom
 from win32com.client import VARIANT
 
@@ -24,7 +24,7 @@ if _LIB is None:  # chargement hors serveur : la bibliothèque est à côté de 
     exec(compile(open(_p, encoding="utf-8").read(), _p, "exec"), _LIB.__dict__)
 g, setp, save, getprop, activate = _LIB.g, _LIB.setp, _LIB.save, _LIB.getprop, _LIB.activate
 NUL = _LIB.NUL
-VERSION = "2.1 (07/12/2026 : vis radiales rattachées par trou coaxial)"
+VERSION = "2.3 (07/12/2026 : vis radiales par trou coaxial, poussoirs reconnus par leurs propriétés, contrôle d'alignement)"
 STAGES = ["read", "match", "explode", "view", "drawing", "bom", "place", "balloons", "top", "note", "save"]
 CFG = _LIB.CFG                      # eclate_config.py (local, hors git) : voir eclate_config.example.py
 AUTHOR = CFG.AUTHOR
@@ -108,8 +108,12 @@ def _props(c):
 def _is_screw(name, props, box):
     n = (name + " " + props.get("_title", "")).upper()
     small = box is not None and max(box[3]-box[0], box[4]-box[1], box[5]-box[2]) < 0.030
+    # propriétés fournisseur / ERP : un poussoir à ressort (K0333, CODE ERP POUSS_..., NT « Spring plungers »)
+    # n'a pas « POUSS » dans son nom de fichier ; sans cela il est éclaté comme une pièce, en couche axiale
+    pt = " ".join(props.get(k, "") for k in ("CODE ERP", "DESIGNATION ERP", "DESIGNATION", "NT")).upper()
+    by_props = bool(_re.search(r"\b(VIS|POUSS\w*|PLUNGERS?|BILLE|SCREWS?)\b", pt))
     return small and (n.startswith("VIS") or " VIS " in n or "SCREW" in n or any(k in n for k in CFG.SCREW_LIKE) or n.startswith("BN ")
-                     or "POUSS" in n or "BILLE" in n or "PLUNGER" in n)   # poussoirs à bille : comme des vis
+                     or "POUSS" in n or "BILLE" in n or "PLUNGER" in n or by_props)   # poussoirs à bille : comme des vis
 
 def _comp_by_name(asm, name):
     rc = g(g(g(asm, "ConfigurationManager"), "ActiveConfiguration"), "GetRootComponent3", True)
@@ -702,6 +706,8 @@ def st_explode(o):
     except Exception as ex:
         _log("ATTENTION", f"lignes d'éclatement non tracées ({ex})")
     e["layers"] = [[x["name"] for x in L["items"]] for L in layers]
+    try: _check_alignment(e, asm)
+    except Exception as ex: _log("ATTENTION", f"contrôle d'alignement vis/trous non réalisé ({ex})")
     _log("INFO", f"éclaté : {len(layers)} couches, {len(radial)} vis radiales, longueur {round(front_end*1000 - _proj(base['box'], f)[0]*1000)} mm")
     save(asm) if o.get("save", True) else None
 
@@ -710,6 +716,39 @@ def _sd(asm, mark):
 
 def _radial_dist(p, base, f):
     c = _center(base["box"]); v = _sub(p, c); v = _add(v, f, -_dot(v, f)); return math.sqrt(_dot(v, v))
+
+def _check_alignment(e, asm):
+    """Contrôle en fin d'éclaté (position éclatée, géométrie réelle) : chaque vis / poussoir doit rester dans l'axe
+    d'un trou ; toute petite pièce à axe radial non reconnue comme vis est signalée (elle serait éclatée en couche axiale)."""
+    f = e["f"]; names = [x["name"] for x in e["comps"] if x["box"] is not None]
+    screws = {x["name"] for x in e["comps"] if x["box"] is not None and _is_screw(x["name"], x["props"], x["box"])}
+    cache = {}
+    def cyls(n):
+        if n not in cache:
+            cc = _comp_by_name(asm, n); cache[n] = _part_cylinders(cc) if cc is not None else []
+        return cache[n]
+    for x in e["comps"]:
+        if x["box"] is None: continue
+        b = x["box"]
+        if max(b[3]-b[0], b[4]-b[1], b[5]-b[2]) >= 0.030: continue
+        cy = cyls(x["name"])
+        if not cy: continue
+        big = max(cy, key=lambda k: k["rayon"]); d = _norm(big["axe"]); o = big["origine"]
+        if x["name"] not in screws:
+            if abs(_dot(d, f)) < 0.5:
+                _log("ATTENTION", f"{x['name']} : petite pièce à axe radial non reconnue comme vis ou poussoir, éclatée comme une pièce "
+                                  "(couche axiale) : probablement hors de l'axe de son trou ; ajouter sa référence à SCREW_LIKE (eclate_config.py)")
+            continue
+        ok = False
+        for n in names:
+            if n in screws or n == x["name"]: continue
+            for h_ in cyls(n):
+                if abs(_dot(_norm(h_["axe"]), d)) < 0.999: continue
+                v = _sub(h_["origine"], o); w = _add(v, d, -_dot(v, d))
+                if _dot(w, w) <= 0.0003**2: ok = True; break
+            if ok: break
+        if not ok:
+            _log("ATTENTION", f"{x['name']} : après éclatement, aucun trou coaxial trouvé (vis hors de l'axe de son trou ?) : à contrôler sur la vue")
 
 def _explode_lines(asm, segs):
     """Trace des segments dans l'esquisse de lignes d'éclatement (une seule ouverture)."""
