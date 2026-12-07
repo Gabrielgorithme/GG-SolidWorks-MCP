@@ -24,7 +24,7 @@ if _LIB is None:  # chargement hors serveur : la bibliothèque est à côté de 
     exec(compile(open(_p, encoding="utf-8").read(), _p, "exec"), _LIB.__dict__)
 g, setp, save, getprop, activate = _LIB.g, _LIB.setp, _LIB.save, _LIB.getprop, _LIB.activate
 NUL = _LIB.NUL
-VERSION = "2.0 (reconstruction 01/12/2026)"
+VERSION = "2.1 (07/12/2026 : vis radiales rattachées par trou coaxial)"
 STAGES = ["read", "match", "explode", "view", "drawing", "bom", "place", "balloons", "top", "note", "save"]
 CFG = _LIB.CFG                      # eclate_config.py (local, hors git) : voir eclate_config.example.py
 AUTHOR = CFG.AUTHOR
@@ -512,7 +512,7 @@ def _layers(e, o):
     recv = [p for p in parts if any(k in p["name"].upper() for k in CFG.RECEIVER_NAMES)]   # récepteur plafond : dernière couche, à part
     parts = [p for p in parts if p not in recv] + recv
     layers = [{"items": [p], "name": p["name"].split("-")[0].strip()[:30]} for p in parts]
-    asm = _asm(); radial = []
+    asm = _asm(); radial = []; cyl_cache = {}
     for s in screws:
         c = _comp_by_name(asm, s["name"]); cyl = []
         try: cyl = [x for x in _cylinders(c)]
@@ -529,14 +529,25 @@ def _layers(e, o):
         hosts = [L for L in layers if L["items"][0] not in recv and all(L["items"][0]["box"][i] - 0.002 <= cen[i] <= L["items"][0]["box"][i+3] + 0.002 for i in range(3))]
         host = min(hosts, key=lambda L: (lambda b: (b[3]-b[0])*(b[4]-b[1])*(b[5]-b[2]))(L["items"][0]["box"])) if hosts else None
         if abs(_dot(_norm(axis_), f)) < 0.5:          # vis radiale : suit la pièce dont la paroi porte son trou
-            bc = _center(next(x for x in e["comps"] if x["name"] == e["base"])["box"])
-            rad = _sub(cen, bc); rad = _norm(_add(rad, f, -_dot(rad, f)))
-            ln = max(s["box"][3]-s["box"][0], s["box"][4]-s["box"][1], s["box"][5]-s["box"][2])
-            po = _add(cen, rad, 0.4*ln)                 # bout extérieur de la vis
-            hw = [L for L in layers if L["items"][0] not in recv and all(
-                L["items"][0]["box"][i] - 0.0005 <= po[i] <= L["items"][0]["box"][i+3] + 0.0005 for i in range(3))]
-            if hw: host = min(hw, key=lambda L: (lambda b: (b[3]-b[0])*(b[4]-b[1])*(b[5]-b[2]))(L["items"][0]["box"]))
+            # 1) par la géométrie : pièce ayant un trou coaxial à la vis (pièce fixe et récepteur compris)
+            hn = _hole_host(c, s, e, f, [x["name"] for x in screws], cyl_cache)
+            if hn is not None:
+                host = None if hn == e["base"] else next((L for L in layers if L["items"][0]["name"] == hn), None)
+                via = "trou coaxial"
+            else:
+                # 2) repli par boîtes englobantes (peu fiable : une grosse pièce enveloppante gagne)
+                bc = _center(next(x for x in e["comps"] if x["name"] == e["base"])["box"])
+                rad = _sub(cen, bc); rad = _norm(_add(rad, f, -_dot(rad, f)))
+                ln = max(s["box"][3]-s["box"][0], s["box"][4]-s["box"][1], s["box"][5]-s["box"][2])
+                po = _add(cen, rad, 0.4*ln)                 # bout extérieur de la vis
+                hw = [L for L in layers if all(
+                    L["items"][0]["box"][i] - 0.0005 <= po[i] <= L["items"][0]["box"][i+3] + 0.0005 for i in range(3))]
+                if hw: host = min(hw, key=lambda L: (lambda b: (b[3]-b[0])*(b[4]-b[1])*(b[5]-b[2]))(L["items"][0]["box"]))
+                via = "boîte englobante"
+                _log("ATTENTION", f"{s['name']} : aucun trou coaxial trouvé, rattachée par boîte englobante à "
+                                  f"{host['items'][0]['name'] if host else e['base']} (à contrôler)")
             s["host"] = host["items"][0]["name"] if host else e["base"]
+            _log("INFO", f"vis radiale {s['name']} -> {s['host']} ({via})")
             if host: host["items"].append(s)
             radial.append(s)
         else:                                          # vis axiale : côté tête, juste après la pièce où la tête est logée
@@ -554,6 +565,57 @@ def _layers(e, o):
             if ex: ex["items"].append(s)
             else: layers.insert(i if toward_base else i + 1, {"items": [s], "name": "Vis " + host["name"], "key": key_})
     return layers, radial
+
+def _part_cylinders(c, depth=0):
+    """Faces cylindriques d'un composant ; pour un sous-assemblage, celles de ses pièces (2 niveaux)."""
+    try: out = list(_cylinders(c))
+    except Exception: out = []
+    for x in out: x["comp"] = c
+    if not out and depth < 2:
+        for k in (c.GetChildren or []):
+            try:
+                if g(k, "IsSuppressed"): continue
+            except Exception: pass
+            out += _part_cylinders(k, depth + 1)
+    return out
+
+def _hole_host(c, s, e, f, screw_names, cache):
+    """Pièce qui porte le trou d'une vis radiale, trouvée par la géométrie (et non par les boîtes) :
+    composant ayant une face cylindrique coaxiale à la vis (|cos| > 0,999, écart d'axe < 0,3 mm) qui
+    recouvre la vis le long de son axe. Pièce fixe et récepteur plafond compris. Si la vis traverse
+    plusieurs pièces, on garde celle dont le trou va le plus loin vers l'extérieur (côté tête), comme
+    la règle « paroi qui porte le trou ». Renvoie le nom du composant de 1er niveau, ou None."""
+    cy = _cylinders(c)
+    if not cy: return None
+    big = max(cy, key=lambda x: x["rayon"]); o = list(big["origine"]); d = _norm(big["axe"])
+    bc = _center(next(x for x in e["comps"] if x["name"] == e["base"])["box"])
+    rad = _sub(_center(s["box"]), bc); rad = _add(rad, f, -_dot(rad, f))
+    if _dot(d, rad) < 0: d = [-d[0], -d[1], -d[2]]      # d orienté vers l'extérieur
+    sb = s["box"]
+    sp = [_dot(_sub([x, y, z], o), d) for x in (sb[0], sb[3]) for y in (sb[1], sb[4]) for z in (sb[2], sb[5])]
+    lo_s, hi_s = min(sp), max(sp)
+    best = None
+    for x in e["comps"]:
+        if x["name"] in screw_names or x["name"] == s["name"] or x["box"] is None: continue
+        b = x["box"]
+        if any(b[i] > sb[i+3] + 0.001 or b[i+3] < sb[i] - 0.001 for i in range(3)): continue   # boîtes disjointes
+        if x["name"] not in cache:
+            cc = _comp_by_name(_asm(), x["name"])
+            cache[x["name"]] = _part_cylinders(cc) if cc is not None else []
+        for h_ in cache[x["name"]]:
+            if abs(_dot(_norm(h_["axe"]), d)) < 0.999: continue
+            v = _sub(h_["origine"], o); w = _add(v, d, -_dot(v, d))
+            if _dot(w, w) > 0.0003**2: continue
+            try:   # étendue du trou le long de l'axe (boîte de la face, repère de sa pièce -> assemblage)
+                fb = g(h_["face"], "GetBox"); T = _xform(h_["comp"])
+                hp = [_dot(_sub(_to_world([px, py, pz], T), o), d) for px in (fb[0], fb[3]) for py in (fb[1], fb[4]) for pz in (fb[2], fb[5])]
+                lo_h, hi_h = min(hp), max(hp)
+            except Exception:
+                lo_h, hi_h = lo_s, hi_s
+            if min(hi_h, hi_s) - max(lo_h, lo_s) < 0.0002: continue                  # ne recouvre pas la vis
+            score = min(hi_h, hi_s)
+            if best is None or score > best[0] + 1e-6: best = (score, x["name"])
+    return best[1] if best else None
 
 def _head_dir(c, f):
     """Direction unitaire centre de la vis -> tête (face la plus large perpendiculairement à l'axe),
@@ -923,7 +985,7 @@ def st_save(o):
         path = base[:-7] + f" ({k}).SLDDRW"; k += 1
     if path != base: _log("ATTENTION", f"{os.path.basename(base)} existe déjà : enregistré sous {os.path.basename(path)}")
     er = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0); wa = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
-    ok = dr.Extension.SaveAs(path, 0, 1, None, er, wa)
+    ok = dr.Extension.SaveAs(path, 0, 1, NUL, er, wa)          # None -> « type ne correspond pas » en 2017
     if not ok: raise RuntimeError(f"SaveAs a échoué (erreur {er.value})")
     e["drw_path"] = path; e["drw_title"] = g(dr, "GetTitle")
     _log("INFO", "enregistré : " + path)
