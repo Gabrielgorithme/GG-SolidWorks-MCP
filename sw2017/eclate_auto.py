@@ -24,7 +24,7 @@ if _LIB is None:  # chargement hors serveur : la bibliothèque est à côté de 
     exec(compile(open(_p, encoding="utf-8").read(), _p, "exec"), _LIB.__dict__)
 g, setp, save, getprop, activate = _LIB.g, _LIB.setp, _LIB.save, _LIB.getprop, _LIB.activate
 NUL = _LIB.NUL
-VERSION = "2.3 (07/12/2026 : vis radiales par trou coaxial, poussoirs reconnus par leurs propriétés, contrôle d'alignement)"
+VERSION = "2.4 (07/12/2026 : vis radiales par trou coaxial, poussoirs par propriétés, contrôle d'alignement, sous-assemblages promus éclatés)"
 STAGES = ["read", "match", "explode", "view", "drawing", "bom", "place", "balloons", "top", "note", "save"]
 CFG = _LIB.CFG                      # eclate_config.py (local, hors git) : voir eclate_config.example.py
 AUTHOR = CFG.AUTHOR
@@ -116,10 +116,18 @@ def _is_screw(name, props, box):
                      or "POUSS" in n or "BILLE" in n or "PLUNGER" in n or by_props)   # poussoirs à bille : comme des vis
 
 def _comp_by_name(asm, name):
+    """Composant de 1er niveau par son Name2 ; un composant imbriqué est trouvé par son Name2 complet
+    (« Sous-assemblage-1/Pièce-1 »), tel que SolidWorks le donne."""
     rc = g(g(g(asm, "ConfigurationManager"), "ActiveConfiguration"), "GetRootComponent3", True)
-    for c in (rc.GetChildren or []):
-        if g(c, "Name2") == name: return c
-    return None
+    def look(parent):
+        for c in (parent.GetChildren or []):
+            n2 = g(c, "Name2")
+            if n2 == name: return c
+            if name.startswith(n2 + "/"):
+                r = look(c)
+                if r is not None: return r
+        return None
+    return look(rc)
 
 def _asm():
     e = _ec()
@@ -500,6 +508,35 @@ def _add_step(asm, cfg, direction_sel, comps, dist, rev, rigid, name):
     except Exception: pass
     return st
 
+def _expand_promoted(parts, asm):
+    """Sous-assemblage affiché en pièces dans la nomenclature (option « Promouvoir ») : ses pièces sont des
+    articles séparés, donc des couches séparées de l'éclaté (flexible, ordre d'origine le long de l'axe)."""
+    e = _ec(); f = e["f"]; out = []
+    for x in parts:
+        if not x["sub"]: out.append(x); continue
+        c = _comp_by_name(asm, x["name"]); promo = False
+        try:
+            md = g(c, "GetModelDoc2"); cf = md.GetConfigurationByName(g(c, "ReferencedConfiguration"))
+            promo = g(cf, "ChildComponentDisplayInBOM") == 3
+        except Exception: pass
+        if not promo: out.append(x); continue
+        try: setp(c, "Solving", 1)                       # flexible : ses pièces peuvent recevoir leurs propres étapes
+        except Exception: pass
+        kids = []
+        for k in (c.GetChildren or []):
+            try:
+                if g(k, "IsSuppressed") or g(k, "Visible") == 0: continue
+            except Exception: pass
+            b = _box(k)
+            if b is None: continue
+            kids.append({"name": g(k, "Name2"), "box": list(b), "props": _props(k), "excluded": bool(k.ExcludeFromBOM),
+                         "visible": True, "sub": bool(k.GetChildren), "code": ""})
+        kids.sort(key=lambda y: sum(_proj(y["box"], f)) / 2)
+        if len(kids) < 2: out.append(x); continue
+        out += kids
+        _log("INFO", f"{x['name']} : sous-assemblage promu dans la nomenclature, éclaté en {len(kids)} pièces ({', '.join(k['name'].split('/')[-1][:18] for k in kids)})")
+    return out
+
 def _layers(e, o):
     f = e["f"]; base = e["base"]
     comps = [x for x in e["comps"] if x["name"] != base]
@@ -513,9 +550,10 @@ def _layers(e, o):
         parts.sort(key=key)
     else:
         parts.sort(key=lambda x: (_proj(x["box"], f)[0] + _proj(x["box"], f)[1]) / 2)
+    parts = _expand_promoted(parts, _asm())
     recv = [p for p in parts if any(k in p["name"].upper() for k in CFG.RECEIVER_NAMES)]   # récepteur plafond : dernière couche, à part
     parts = [p for p in parts if p not in recv] + recv
-    layers = [{"items": [p], "name": p["name"].split("-")[0].strip()[:30]} for p in parts]
+    layers = [{"items": [p], "name": p["name"].split("/")[-1].split("-")[0].strip()[:30]} for p in parts]
     asm = _asm(); radial = []; cyl_cache = {}
     for s in screws:
         c = _comp_by_name(asm, s["name"]); cyl = []

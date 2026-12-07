@@ -16,7 +16,7 @@ Réponds en français. L'utilisateur corrige franchement : sois direct, pas de r
 
 ## CHEMIN RAPIDE — `eclate_auto.py` (à utiliser en premier, prime sur la suite en cas de contradiction)
 Demande type : « fais cette éclatée, fichier ouvert » + un dossier contenant l'export X3 (`<code>.csv`). L'assemblage du luminaire est le document actif dans SolidWorks.
-Tout le pipeline est dans `eclate_auto.py` (v2.3 du 07/12/2026 ; v2.0 reconstruite le 01/12/2026, testé sur un spot trimless : 16 s de bout en bout, plan complet). Il est installé avec le serveur MCP (`sw2017\eclate_auto.py`, à côté de `eclate_lib.py` et `eclate_config.py`) et chargé automatiquement dans chaque `sw_run_script` : `eclate`, `ec_redo` et `ec_cell` sont déjà définis, aucun fichier à copier ni `exec` à faire. Ne rien réécrire à la main. Si `eclate` n'est pas défini (ancien serveur), le dire tout de suite à l'utilisateur : il faut redémarrer l'extension SolidWorks.
+Tout le pipeline est dans `eclate_auto.py` (v2.4 du 07/12/2026 ; v2.0 reconstruite le 01/12/2026, testé sur un spot trimless : 16 s de bout en bout, plan complet). Il est installé avec le serveur MCP (`sw2017\eclate_auto.py`, à côté de `eclate_lib.py` et `eclate_config.py`) et chargé automatiquement dans chaque `sw_run_script` : `eclate`, `ec_redo` et `ec_cell` sont déjà définis, aucun fichier à copier ni `exec` à faire. Ne rien réécrire à la main. Si `eclate` n'est pas défini (ancien serveur), le dire tout de suite à l'utilisateur : il faut redémarrer l'extension SolidWorks.
 
 ### Déroulé : 3 ou 4 tours d'outils, pas de liste de tâches
 1. ToolSearch, un seul appel : `select:mcp__remote-devices__SolidWorks__sw_ping,mcp__remote-devices__SolidWorks__sw_run_script,mcp__remote-devices__SolidWorks__sw_screenshot,mcp__remote-devices__SolidWorks__sw_job_result`.
@@ -48,6 +48,7 @@ Options : `rebuild`, `save=False`, `top=False`, `axis="X|Y|Z"`, `front="+|-"`, `
 
 ### Limites : hors de ces cas, suivre les sections manuelles plus bas
 - Un seul axe, aligné sur X, Y ou Z. Éclaté à deux axes (patère radiale, perroquet) : le script s'arrête sur « axe ambigu ».
+- Sous-assemblage promu dans la nomenclature (option « Promouvoir », réponse `promote`) : ses pièces sont éclatées une par une (flexible, ordre le long de l'axe, `_expand_promoted`) ; un sous-assemblage acheté sur une seule ligne reste un bloc rigide.
 - Regroupements à dissoudre et options remplaçant une pièce (bague / grille) : non traités, à faire à la main après.
 - Lignes : axe + vis radiales ; pas de ligne pour les vis axiales.
 - Axe pris sur le cylindre du snoot (sinon plus grande étendue de l'assemblage ; `axis=` pour forcer).
