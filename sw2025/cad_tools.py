@@ -15,16 +15,19 @@ mtime): os.utime(h.__file__).
 
 Each public function appends one line to the call log (JSON lines, see LOG_PATH):
 {"t": iso time, "fn": name, "s": seconds, "ok": bool}. Read it with tools that measure
-friction (PX2: tools/sw/cad_log_review.py).
+friction.
 """
 
 import datetime as _dt
+import difflib
 import functools
 import json
 import math
 import os
+import re
 import shutil
 import sys
+import tempfile
 import time
 import zipfile
 from contextlib import contextmanager
@@ -32,9 +35,15 @@ from contextlib import contextmanager
 import pythoncom
 from win32com.client import VARIANT
 
+_here = os.path.dirname(os.path.abspath(__file__))
+if _here not in sys.path:
+    sys.path.insert(0, _here)
+import sw_guard  # noqa: E402
+import swmcp_core  # noqa: E402
+
 __all__ = [
     # namespace conveniences (avoid NameError in scripts)
-    "math", "os", "time",
+    "math", "os", "time", "re",
     # session
     "open_doc", "opened", "open_windows", "activate", "close_doc", "feature", "ftype", "body_list",
     "dim_input_off", "quiet", "dialogs", "rebuild", "copy_to_scratch", "backup_zip", "save_verified", "timed_log",
@@ -48,6 +57,9 @@ __all__ = [
     "edge_info", "face_info", "find_edges", "find_faces",
     # outputs
     "export_step",
+    # agent upgrade 2026-12 (from 5,457 logged calls): lookups, measures, sweeps, results
+    "comp", "comps", "dim", "set_dim", "mass", "bodies", "interference", "clearance",
+    "clearances", "sweep", "rotate_about", "reload", "rename", "report",
 ]
 
 LOG_PATH = os.environ.get(
@@ -79,12 +91,14 @@ def _cast(o, name):
     return _H().cast(o, name)
 
 
-def _log(fn, s, ok):
+def _log(fn, s, ok, err=None):
     try:
         os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        row = {"t": _dt.datetime.now().isoformat(timespec="seconds"), "fn": fn, "s": round(s, 3), "ok": ok}
+        if err is not None:  # exception type and start of the message (asm_check failures were unexplained)
+            row["err"] = f"{type(err).__name__}: {str(err)[:160]}"
         with open(LOG_PATH, "a", encoding="utf8", newline="\n") as fh:
-            fh.write(json.dumps({"t": _dt.datetime.now().isoformat(timespec="seconds"),
-                                 "fn": fn, "s": round(s, 3), "ok": ok}) + "\n")
+            fh.write(json.dumps(row) + "\n")
     except OSError:
         pass
 
@@ -94,6 +108,7 @@ def _logged(fn):
     def w(*a, **k):
         t = time.perf_counter()
         ok = False
+        err = None
         try:
             # every toolbox call runs with the What's Wrong / Modify pop-ups off: a
             # rebuild triggered by ModifyDefinition or ReleaseSelectionAccess on a part
@@ -102,8 +117,11 @@ def _logged(fn):
                 r = fn(*a, **k)
             ok = True
             return r
+        except Exception as ex:
+            err = ex
+            raise
         finally:
-            _log(fn.__name__, time.perf_counter() - t, ok)
+            _log(fn.__name__, time.perf_counter() - t, ok, err)
     return w
 
 
@@ -129,8 +147,10 @@ _DOC_TYPES = {".sldprt": 1, ".sldasm": 2, ".slddrw": 3}
 def open_doc(path, readonly=False, silent=True, config=""):
     """Open a part / assembly / drawing by path (or return it if already open).
     Returns IModelDoc2. Raises with the decoded swFileLoadError_e on failure.
-    readonly=True opens read-only (safe for scans of live PX2 files)."""
+    readonly=True opens read-only (safe for scans of live project files)."""
     H = _H()
+    if sw_guard.readonly():
+        readonly = True  # read-only server: never open a CAD file for writing
     ext = os.path.splitext(path)[1].lower()
     if ext not in _DOC_TYPES:
         raise ValueError(f"unknown document type: {path}")
@@ -183,7 +203,7 @@ def opened(path, readonly=False, keep=False):
 
 @_logged
 def activate(doc_or_title):
-    """Make a document the active one. Takes an IModelDoc2, a title ("PX2.SLDASM" or "PX2")
+    """Make a document the active one. Takes an IModelDoc2, a title ("Top.SLDASM" or "Top")
     or a path. Returns the activated IModelDoc2 (ActivateDoc3 itself returns a tuple)."""
     H = _H()
     if isinstance(doc_or_title, str):
@@ -270,28 +290,51 @@ def dim_input_off():
         H.swApp.SetUserPreferenceToggle(k, old)
 
 
-_IGNORED_WINDOW_CLASSES = {"Internet Explorer_Hidden", "IME", "MSCTFIME UI", "tooltips_class32"}
+_IGNORED_WINDOW_CLASSES = swmcp_core.IGNORED_WINDOW_CLASSES  # kept for old imports
 
 
-def dialogs():
-    """Visible top-level windows of the SolidWorks process other than its main frame:
-    modal dialogs ('What's Wrong', 'Modify', save prompts...). [(hwnd, class, title)].
-    Empty list = nothing is waiting for a click. A non-empty list means the next API
-    call may hang: report it (the user or coordinator closes it), do not click blindly."""
+class Dialog(tuple):
+    """One dialog: unpacks like the old (hwnd, class, title) tuple, and has
+    .hwnd .cls .title .modal (modal = the main frame is disabled, a click is awaited)."""
+    def __new__(cls, hwnd, klass, title, modal):
+        t = tuple.__new__(cls, (hwnd, klass, title))
+        t.hwnd, t.cls, t.title, t.modal = hwnd, klass, title, modal
+        return t
+
+    def __repr__(self):
+        return f"({self.hwnd}, {self.cls!r}, {self.title!r}, modal={self.modal})"
+
+
+def _windows_of_sw():
     import win32gui
     import win32process
     H = _H()
     main = _cast(H.swApp.Frame(), "IFrame").GetHWnd()
     _t, pid = win32process.GetWindowThreadProcessId(main)
-    out = []
+    wins = []
 
     def cb(w, _x):
-        if (w != main and win32gui.IsWindowVisible(w)
-                and win32process.GetWindowThreadProcessId(w)[1] == pid
-                and win32gui.GetClassName(w) not in _IGNORED_WINDOW_CLASSES):
-            out.append((w, win32gui.GetClassName(w), win32gui.GetWindowText(w)))
+        if w != main and win32gui.IsWindowVisible(w) and win32process.GetWindowThreadProcessId(w)[1] == pid:
+            try:
+                owner = win32gui.GetWindow(w, 4)  # GW_OWNER
+            except Exception:  # noqa: BLE001
+                owner = 0
+            wins.append({"hwnd": w, "cls": win32gui.GetClassName(w),
+                         "title": win32gui.GetWindowText(w), "owner": owner})
     win32gui.EnumWindows(cb, None)
-    return out
+    return wins, main, bool(win32gui.IsWindowEnabled(main))
+
+
+def dialogs(modal_only=False):
+    """Dialogs of the SolidWorks process ('What's Wrong', 'Modify', save prompts...):
+    [(hwnd, class, title)] items that also carry .modal. Notification balloons
+    (swBalloonTip), the welcome screen and window shadows are not dialogs (they caused
+    47 false refusals). Empty list = nothing waits for a click. A modal item means the
+    next API call may hang: report it, do not click blindly."""
+    wins, main, enabled = _windows_of_sw()
+    out = [Dialog(d["hwnd"], d["class"], d["title"], d["modal"])
+           for d in swmcp_core.classify_windows(wins, main, enabled)]
+    return [d for d in out if d.modal] if modal_only else out
 
 
 @contextmanager
@@ -302,13 +345,16 @@ def quiet(check_dialogs=True):
       swShowErrorsEveryRebuild (77): a rebuild with errors opens a 'What's Wrong' window
         (one per rebuild: they stack; Gabriel closed two by hand on 12-03),
       swInputDimValOnCreate (10): a new dimension opens the 'Modify' box.
-    Raises RuntimeError before the block if a dialog is already open, and prints a
-    warning if one is open after it. Read errors with whats_wrong() instead."""
+    Raises RuntimeError before the block if a MODAL dialog is already open (a
+    non-modal one only prints a warning), and warns if one is open after it. Read
+    errors with whats_wrong() instead."""
     H = _H()
     if check_dialogs:
         pre = dialogs()
-        if pre:
+        if any(d.modal for d in pre):
             raise RuntimeError(f"SolidWorks has an open dialog, refusing to continue: {pre}")
+        if pre:
+            print(f"WARNING: non-modal SolidWorks window open: {pre}")
     keys = (H.C.swShowErrorsEveryRebuild, H.C.swInputDimValOnCreate)
     old = [H.swApp.GetUserPreferenceToggle(k) for k in keys]
     for k in keys:
@@ -334,14 +380,19 @@ def rebuild(doc=None, force=True):
 
 
 @_logged
-def copy_to_scratch(paths, dest_dir=r"C:\PX2work\cad_scratch", prefix="scr_"):
+def copy_to_scratch(paths, dest_dir=None, prefix="scr_"):
     """Copy CAD files to a scratch folder under new names (SolidWorks cannot open two
     documents with the same file name, so a copy of an open part must be renamed).
+    dest_dir defaults to $SWMCP_SCRATCH_DIR, else <temp>/swmcp_scratch.
     Returns the new paths. Copies are made writable."""
+    if isinstance(paths, str):
+        paths = [paths]
+    dest_dir = dest_dir or os.environ.get("SWMCP_SCRATCH_DIR") or os.path.join(tempfile.gettempdir(), "swmcp_scratch")
     os.makedirs(dest_dir, exist_ok=True)
     out = []
     for p in paths:
         q = os.path.join(dest_dir, prefix + os.path.basename(p))
+        sw_guard.check_write(q, "copy_to_scratch")  # a copy never lands in a denied folder
         shutil.copy2(p, q)
         os.chmod(q, 0o666)
         out.append(q)
@@ -353,6 +404,8 @@ def backup_zip(src_dir, zip_path, exts=(".sldprt", ".sldasm", ".slddrw", ".sldma
                skip_dirs=("_backups", "_archive", "_archive_run1")):
     """Zip every CAD file under src_dir (lock files ~$* skipped). Returns
     {zip, files, mb}. Refuses to overwrite an existing zip."""
+    sw_guard.refuse_if_readonly("backup_zip")
+    sw_guard.check_write(zip_path, "backup_zip")
     if os.path.exists(zip_path):
         raise FileExistsError(zip_path)
     n = 0
@@ -372,6 +425,7 @@ def backup_zip(src_dir, zip_path, exts=(".sldprt", ".sldasm", ".slddrw", ".sldma
 def save_verified(doc):
     """Save3 silently, then check the file on disk was written and nothing is left dirty.
     Returns {ok, errors, warnings, mtime_changed, dirty}."""
+    sw_guard.check_model_write(_cast(doc, "IModelDoc2").GetPathName(), "save_verified")
     H = _H()
     d = _cast(doc, "IModelDoc2")
     path = d.GetPathName()
@@ -444,7 +498,7 @@ def _body_key(face):
 
 
 def _sense_flip(face):
-    """Calibrate FaceInSurfaceSense on this body. On the PX2 install, False means
+    """Calibrate FaceInSurfaceSense on this body. On the install it was built on, False means
     'same as the surface normal' for planes and cylinders, the opposite of what the API
     help says, so the convention is measured on a plane lying on the body's bounding
     box, whose outward normal is known, and cached per body."""
@@ -1132,6 +1186,8 @@ def fillet_reapply(doc=None, record=None, max_dist_mm=5.0, dry_run=False, passes
     is 'unchanged', 'repaired', 'partly repaired', 'missing feature', 'no edge found'
     or 'modify failed'. Check afterwards with inventory_diff(inventory before the edit,
     inventory()) and part_check()."""
+    if not dry_run:
+        sw_guard.refuse_if_readonly("fillet_reapply")
     H = _H()
     d = H._doc(doc)
     rows = {}
@@ -1157,6 +1213,7 @@ def fillet_reapply(doc=None, record=None, max_dist_mm=5.0, dry_run=False, passes
 def export_step(doc, path, ap214=True):
     """Save a copy as STEP (AP214 by default). The open document keeps its own path.
     Returns {ok, errors, warnings, path, kb}."""
+    sw_guard.check_model_write(path, "export_step")
     H = _H()
     d = _cast(doc, "IModelDoc2")
     H.swApp.SetUserPreferenceIntegerValue(H.C.swStepAP, 214 if ap214 else 203)
@@ -1166,3 +1223,553 @@ def export_step(doc, path, ap214=True):
     ok, err, warn = r if isinstance(r, tuple) else (r, 0, 0)
     return {"ok": bool(ok) and os.path.exists(path), "errors": err, "warnings": warn,
             "path": path, "kb": round(os.path.getsize(path) / 1024, 1) if os.path.exists(path) else None}
+
+
+# ================================================================ agent upgrade (2026-12)
+# From 5,457 logged agent calls (12-03..12-21). Each helper replaces an idiom that
+# agents rewrote by hand (count of scripts in brackets) and that often failed. They
+# return plain dicts in mm / mm3 / g / deg (key suffix says which), and raise
+# LookupError with the closest names when something is not found, never return None
+# silently. Nothing here saves a file.
+
+def _closest(name, names, n=3):
+    names = [x for x in names if x]
+    hits = difflib.get_close_matches(name, names, n=n, cutoff=0.4)
+    if not hits:
+        low = name.lower()
+        hits = [x for x in names if low in x.lower()][:n]
+    return hits
+
+
+def _not_found(what, name, names):
+    near = _closest(name, list(names))
+    return LookupError(f"{what} '{name}' not found; closest: {', '.join(near) if near else '(none)'} "
+                       f"(of {len(list(names))})")
+
+
+def _r(x, k=1e3, nd=4):
+    return None if x is None else round(float(x) * k, nd)
+
+
+def _pt_mm(p):
+    return tuple(round(float(v) * 1e3, 4) for v in p)
+
+
+def comps(asm=None, pattern=None, top_only=False, resolved_only=False):
+    """Components of the active (or given) assembly whose Name2 matches the regex
+    `pattern` (case-insensitive, searched anywhere; None = all). [IComponent2]"""
+    H = _H()
+    rx = re.compile(pattern, re.I) if pattern else None
+    out = []
+    for c in H.components(asm, top_only):
+        if rx and not rx.search(c.Name2 or ""):
+            continue
+        if resolved_only and c.GetSuppression2() not in (2, 3):
+            continue
+        out.append(c)
+    return out
+
+
+def comp(name_or_asm=None, name=None):
+    """One component by name: comp("Tensioner-1"), comp("A. Slider-1/FrontLock-1"),
+    comp(asm, "FrontLock-1"), or comp("FrontLock") when there is one instance.
+    Order: exact Name2, then the last path segment(s), case-insensitive, then the
+    unique instance '<name>-<n>'. Raises LookupError with the closest names, or with
+    the candidates when the name is ambiguous. [379 scripts matched Name2 by hand]"""
+    if name is None:
+        name, asm = name_or_asm, None
+    else:
+        asm = name_or_asm
+    if not isinstance(name, str):
+        return _cast(name, "IComponent2")
+    H = _H()
+    allc = H.components(asm)
+    names = [c.Name2 or "" for c in allc]
+    key = name.replace("\\", "/")
+    low = key.lower()
+    tests = (
+        lambda n: n == key,
+        lambda n: n.endswith("/" + key),
+        lambda n: n.lower() == low,
+        lambda n: n.lower().endswith("/" + low),
+        lambda n: re.fullmatch(re.escape(low) + r"-\d+", n.lower().split("/")[-1]) is not None,
+    )
+    for t in tests:
+        hits = [c for c, n in zip(allc, names) if t(n)]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise LookupError(f"component '{name}' is ambiguous: {[c.Name2 for c in hits][:8]}; "
+                              "give the full path 'Sub-1/Part-1'")
+    raise _not_found("component", name, names)
+
+
+def _dims_of(d):
+    """Full names of every dimension of a document (for 'closest' messages)."""
+    H = _H()
+    out = []
+    for f in H.features(d, sub=True):
+        try:
+            dd = f.GetFirstDisplayDimension()
+            while dd is not None:
+                dm = _cast(_cast(dd, "IDisplayDimension").GetDimension(), "IDimension")
+                if dm is not None:
+                    out.append(dm.FullName.split("@")[0] + "@" + f.Name)
+                dd = f.GetNextDisplayDimension(dd)
+        except Exception:  # noqa: BLE001 - names are only a hint
+            continue
+    return out
+
+
+def _dim_obj(d, name):
+    dm = _cast(d.Parameter(name), "IDimension")
+    if dm is None:
+        raise _not_found("dimension", name, _dims_of(d))
+    return dm
+
+
+def _dim_read(dm, name):
+    angular = dm.GetType() == 1  # swDimensionParamTypeDoubleAngular
+    v = dm.SystemValue
+    r = {"name": name, "full_name": dm.FullName,
+         "driven": dm.DrivenState == 1, "read_only": bool(dm.ReadOnly)}
+    if angular:
+        r["value_deg"] = round(math.degrees(v), 6)
+    else:
+        r["value_mm"] = round(v * 1e3, 6)
+    return r
+
+
+def dim(doc=None, name=None):
+    """Read a dimension: dim(d, "D1@Sketch1") ->
+    {name, full_name, value_mm | value_deg, driven, read_only}. Raises LookupError with
+    the closest names. [355 scripts handled dimensions by hand]"""
+    if name is None and isinstance(doc, str):
+        doc, name = None, doc
+    H = _H()
+    d = H._doc(doc)
+    return _dim_read(_dim_obj(d, name), name)
+
+
+def _err_set(d):
+    H = _H()
+    return {(e["fonction"], e["code"]) for e in H.whats_wrong(d)}
+
+
+@_logged
+def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_configs=False,
+            rebuild=True, revert_on_error=True):
+    """Set a dimension in this configuration (all_configs=True: all), rebuild with
+    EditRebuild3 (never ForceRebuild3, which re-solves flexible subassemblies) inside
+    quiet(), and compare What's Wrong before and after. If the rebuild adds errors and
+    revert_on_error, the old value is put back and RuntimeError says which errors.
+    value_mm / value_deg, or value in SI units (m, rad).
+    Returns {name, old, new, unit, rebuild_ok, new_errors}. Nothing is saved."""
+    sw_guard.refuse_if_readonly("set_dim")
+    H = _H()
+    d = H._doc(doc)
+    dm = _dim_obj(d, name)
+    angular = dm.GetType() == 1
+    if value is None:
+        if angular:
+            if value_deg is None:
+                raise ValueError(f"{name} is an angle: give value_deg")
+            value = math.radians(value_deg)
+        else:
+            if value_mm is None:
+                raise ValueError(f"{name} is a length: give value_mm")
+            value = value_mm * 1e-3
+    old = dm.SystemValue
+    which = 2 if all_configs else 1  # swSetValue_InAllConfigurations / InThisConfiguration
+    before = _err_set(d)
+    st = dm.SetSystemValue3(float(value), which, None)
+    ok = True
+    if rebuild:
+        with quiet(check_dialogs=False):
+            ok = bool(d.EditRebuild3())
+    added = sorted(_err_set(d) - before) if rebuild else []
+    unit = "deg" if angular else "mm"
+    conv = (lambda v: round(math.degrees(v), 6)) if angular else (lambda v: round(v * 1e3, 6))
+    res = {"name": name, "old": conv(old), "new": conv(_dim_obj(d, name).SystemValue), "unit": unit,
+           "status": st, "rebuild_ok": ok, "new_errors": [{"feature": f, "code": c} for f, c in added]}
+    if added and revert_on_error:
+        dm.SetSystemValue3(float(old), which, None)
+        with quiet(check_dialogs=False):
+            d.EditRebuild3()
+        raise RuntimeError(f"set_dim {name} -> {res['new']} {unit} added rebuild errors {res['new_errors']}; "
+                           f"reverted to {res['old']} {unit}. Errors left now: {H.whats_wrong(d)}")
+    return res
+
+
+def _resolve_target(x):
+    """(kind, object): 'component' for a component or a component name, else 'doc'."""
+    if isinstance(x, str):
+        if os.path.splitext(x)[1].lower() in _DOC_TYPES:
+            return "doc", open_doc(x, readonly=True)
+        return "component", comp(x)
+    if x is None:
+        return "doc", _H()._doc(None)
+    try:
+        return "component", _cast(x, "IComponent2")
+    except Exception:  # noqa: BLE001
+        return "doc", _cast(x, "IModelDoc2")
+
+
+def mass(x=None):
+    """Mass properties of a part, an assembly or a component (object or name):
+    {mass_g, volume_mm3, area_mm2, com_mm, density_kg_m3, material, frame}.
+    Uses CreateMassProperty2 (CreateMassProperty reported density 1.0, so its mass was
+    the volume). For a component the values are its part's, with com_mm in assembly
+    coordinates (frame 'assembly'). [398 scripts called GetMassProperties by hand]"""
+    H = _H()
+    kind, obj = _resolve_target(x)
+    c = None
+    if kind == "component":
+        c = obj
+        d = H.comp_doc(c)
+        if d is None:
+            raise LookupError(f"component '{c.Name2}' has no model loaded (suppressed or lightweight): "
+                              "resolve it first (c.SetSuppression2(2))")
+    else:
+        d = obj
+    mp = _cast(_cast(d.Extension, "IModelDocExtension").CreateMassProperty2(), "IMassProperty2")
+    if mp is None:
+        raise RuntimeError(f"no mass properties for {d.GetTitle()} (no solid body?)")
+    com = tuple(mp.CenterOfMass)[:3]
+    frame = "part" if d.GetType() == 1 else "assembly"
+    if c is not None:
+        com = H.world_point(c, com)
+        frame = "assembly"
+    mat = None
+    if d.GetType() == 1:
+        try:
+            mat = _cast(d, "IPartDoc").GetMaterialPropertyName2("", "")[0] or None
+        except Exception:  # noqa: BLE001
+            mat = None
+    return {"title": d.GetTitle(), "mass_g": _r(mp.Mass, 1e3, 4), "volume_mm3": _r(mp.Volume, 1e9, 3),
+            "area_mm2": _r(mp.SurfaceArea, 1e6, 3), "com_mm": _pt_mm(com),
+            "density_kg_m3": round(mp.Density, 3), "material": mat, "frame": frame}
+
+
+def bodies(x=None, solid=True, visible_only=False):
+    """Solid (or all) bodies of a part or of a component, as a list of IBody2, whatever
+    the API shape (GetBodies3's (bodies, info) tuple, None). Component body geometry is
+    in the component's part frame: map points with world_point(comp, p).
+    [183 scripts, 17 % failed on the tuple or on None]"""
+    H = _H()
+    kind, obj = _resolve_target(x)
+    btype = H.C.swSolidBody if solid else H.C.swAllBodies
+    if kind == "component":
+        r = obj.GetBodies2(btype)
+    else:
+        if obj.GetType() != 1:
+            raise ValueError(f"{obj.GetTitle()} is not a part: give a component (bodies('Part-1'))")
+        r = _cast(obj, "IPartDoc").GetBodies2(btype, visible_only)
+    if isinstance(r, tuple) and r and isinstance(r[0], (tuple, list)):
+        r = r[0]
+    return [_cast(b, "IBody2") for b in (r or ()) if b is not None]
+
+
+def _comp_list(names, asm=None):
+    return [comp(asm, n) if isinstance(n, str) else _cast(n, "IComponent2") for n in names]
+
+
+def _box_overlap(b1, b2, pad):
+    return all(b1[i] - pad <= b2[i + 3] and b2[i] - pad <= b1[i + 3] for i in range(3))
+
+
+def _neighbours(a, asm=None, pad_mm=1.0, exclude=()):
+    """Resolved part components whose world box overlaps a's box (pad in mm)."""
+    ba = a.GetBox(False, False)
+    out = []
+    for c in comps(asm):
+        if c.Name2 == a.Name2 or c.Name2 in exclude:
+            continue
+        try:
+            if c.GetSuppression2() not in (2, 3) or c.GetChildren():
+                continue
+            b = c.GetBox(False, False)
+        except Exception:  # noqa: BLE001
+            continue
+        if b is not None and _box_overlap(ba, b, pad_mm * 1e-3):
+            out.append(c)
+    return out
+
+
+@_logged
+def interference(asm=None, a=None, others=None, coincident=False, sub_as_comp=False, pad_mm=1.0):
+    """Interference volumes between component `a` and `others` (names or components;
+    None = every resolved part whose box overlaps a's by pad_mm). Runs
+    IInterferenceDetectionMgr with the selection, always calls Done() and clears the
+    selection, even on error. coincident=True also reports touching faces (sanity
+    check: a pin in its hole must show up).
+    Returns {checked: [names], hits: [{a, b, volume_mm3}] sorted by volume}.
+    [140 scripts, 23 lines each]"""
+    H = _H()
+    A, d = H._asm(asm)
+    ca = comp(asm, a) if isinstance(a, str) else _cast(a, "IComponent2")
+    co = _neighbours(ca, asm, pad_mm) if others is None else _comp_list(others, asm)
+    hits = []
+    if co:
+        d.ClearSelection2(True)
+        mgr = None
+        try:
+            ca.Select4(False, None, False)
+            for c in co:
+                c.Select4(True, None, False)
+            mgr = _cast(A.InterferenceDetectionManager, "IInterferenceDetectionMgr")
+            mgr.TreatCoincidenceAsInterference = bool(coincident)
+            mgr.TreatSubAssembliesAsComponents = bool(sub_as_comp)
+            mgr.IncludeMultibodyPartInterferences = False
+            mgr.UseTransform = True
+            for it in mgr.GetInterferences() or ():
+                it = _cast(it, "IInterference")
+                names = [_cast(x, "IComponent2").Name2 for x in (it.Components or ())]
+                hits.append({"a": names[0] if names else None, "b": names[1] if len(names) > 1 else None,
+                             "volume_mm3": round(it.Volume * 1e9, 4)})
+        finally:
+            if mgr is not None:
+                mgr.Done()
+            d.ClearSelection2(True)
+    hits.sort(key=lambda h: -h["volume_mm3"])
+    return {"a": ca.Name2, "checked": [c.Name2 for c in co], "hits": hits}
+
+
+def clearance(asm=None, a=None, b=None):
+    """Minimum distance between two components (names or objects) with
+    IModelDoc2.ClosestDistance on the assembly: {a, b, distance_mm, point_a_mm,
+    point_b_mm, interferes}. distance 0 with interferes=True when they touch or
+    overlap: then interference() gives the volume. [52 scripts]"""
+    H = _H()
+    _A, d = H._asm(asm)
+    ca = comp(asm, a) if isinstance(a, str) else _cast(a, "IComponent2")
+    cb = comp(asm, b) if isinstance(b, str) else _cast(b, "IComponent2")
+    r = d.ClosestDistance(ca, cb)
+    dist, p1, p2 = (r[0], r[1], r[2]) if isinstance(r, tuple) else (r, None, None)
+    if dist is None or dist < 0:
+        raise RuntimeError(f"ClosestDistance failed for {ca.Name2} / {cb.Name2} (returned {r!r}): "
+                           "are both resolved and do they have solid bodies?")
+    return {"a": ca.Name2, "b": cb.Name2, "distance_mm": round(dist * 1e3, 4),
+            "point_a_mm": _pt_mm(p1) if p1 else None, "point_b_mm": _pt_mm(p2) if p2 else None,
+            "interferes": dist <= 1e-9}
+
+
+def clearances(asm=None, a=None, others=None, pad_mm=30.0, limit=25):
+    """clearance() from `a` to each of `others` (None = resolved parts within pad_mm of
+    a's box), sorted ascending: [{b, distance_mm, interferes}]."""
+    _H()._asm(asm)
+    ca = comp(asm, a) if isinstance(a, str) else _cast(a, "IComponent2")
+    co = _neighbours(ca, asm, pad_mm) if others is None else _comp_list(others, asm)
+    rows = []
+    for c in co:
+        try:
+            r = clearance(asm, ca, c)
+            rows.append({"b": r["b"], "distance_mm": r["distance_mm"], "interferes": r["interferes"]})
+        except Exception as ex:  # noqa: BLE001 - one bad pair does not hide the others
+            rows.append({"b": c.Name2, "distance_mm": None, "error": str(ex)[:120]})
+    rows.sort(key=lambda x: (x["distance_mm"] is None, x["distance_mm"] or 0))
+    return rows[:limit]
+
+
+def _transform(c):
+    return list(_cast(_cast(c, "IComponent2").Transform2, "IMathTransform").ArrayData)
+
+
+def _set_transform(c, data):
+    H = _H()
+    mu = _cast(H.swApp.GetMathUtility(), "IMathUtility")
+    t = _cast(mu.CreateTransform(VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(v) for v in data])),
+              "IMathTransform")
+    _cast(c, "IComponent2").Transform2 = t
+
+
+def rotate_about(data, point_m, axis, angle_rad):
+    """A component transform (16 floats, ArrayData order) rotated about a world axis
+    through point_m. Row-vector convention of SolidWorks: R' = R.Q, T' = (T-P).Q + P."""
+    ux, uy, uz = _unit(tuple(float(v) for v in axis))
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+    k = 1 - c
+    # rotation matrix acting on column vectors, then transposed for row vectors
+    M = [[c + ux * ux * k, ux * uy * k - uz * s, ux * uz * k + uy * s],
+         [uy * ux * k + uz * s, c + uy * uy * k, uy * uz * k - ux * s],
+         [uz * ux * k - uy * s, uz * uy * k + ux * s, c + uz * uz * k]]
+    Q = [[M[j][i] for j in range(3)] for i in range(3)]
+    R = [data[0:3], data[3:6], data[6:9]]
+    R2 = [[sum(R[i][m] * Q[m][j] for m in range(3)) for j in range(3)] for i in range(3)]
+    T = data[9:12]
+    P = point_m
+    d = [T[i] - P[i] for i in range(3)]
+    T2 = [sum(d[m] * Q[m][j] for m in range(3)) + P[j] for j in range(3)]
+    return [*R2[0], *R2[1], *R2[2], *T2, *data[12:16]]
+
+
+def _measure(asm, checks):
+    out = {}
+    for ch in checks:
+        if callable(ch):
+            out[getattr(ch, "__name__", "f")] = ch()
+            continue
+        kind = ch[0]
+        if kind == "clearance":
+            out[f"clearance {ch[1]}|{ch[2]}"] = clearance(asm, ch[1], ch[2])["distance_mm"]
+        elif kind == "interference":
+            r = interference(asm, ch[1], ch[2] if len(ch) > 2 else None)
+            out[f"interference {ch[1]}"] = round(sum(h["volume_mm3"] for h in r["hits"]), 4)
+        elif kind == "point":
+            out[f"point {ch[1]}"] = _pt_mm(_H().world_point(comp(asm, ch[1]), [v * 1e-3 for v in ch[2]]))
+        else:
+            raise ValueError(f"unknown check {ch!r}: use ('clearance', a, b), ('interference', a, others), "
+                             "('point', comp, xyz_mm) or a callable")
+    return out
+
+
+@_logged
+def sweep(asm=None, driver=None, values=(), measure=(), restore=True, max_steps=200, rebuild=False):
+    """Move one thing through a list of values, measure at each step, and ALWAYS put it
+    back (in a finally, then verified), even if a step throws.
+      driver = ("dim", "D1@Angle3")       values in mm or deg (by the dimension's type)
+      driver = ("transform", "Arm-1", axis_point_mm, axis_dir)  values = angles in deg
+      driver = ("translate", "Bolt-1", dir)                      values = mm along dir
+      measure = [("clearance", a, b), ("interference", a, others), ("point", comp, xyz_mm), callable]
+    Dimension steps rebuild with EditRebuild3; transform steps do not rebuild (no
+    re-solve) unless rebuild=True. Prints progress every 10 steps (partial output
+    survives a backgrounded job).
+    Returns {rows: [{value, ...checks}], min: {check: [value, result]}, restored: bool,
+    restore_error}. [169 scripts, 17 % failed, some left the model moved]"""
+    H = _H()
+    _A, d = H._asm(asm) if driver and driver[0] != "dim" else (None, H._doc(asm))
+    values = list(values)
+    if len(values) > max_steps:
+        raise ValueError(f"{len(values)} steps > max_steps={max_steps}")
+    kind = driver[0]
+    rows, restored, restore_error = [], False, None
+    if kind == "dim":
+        dm = _dim_obj(d, driver[1])
+        angular = dm.GetType() == 1
+        old = dm.SystemValue
+
+        def apply(v):
+            dm.SetSystemValue3(math.radians(v) if angular else v * 1e-3, 1, None)
+            with quiet(check_dialogs=False):
+                d.EditRebuild3()
+
+        def put_back():
+            dm.SetSystemValue3(old, 1, None)
+            with quiet(check_dialogs=False):
+                d.EditRebuild3()
+            return abs(_dim_obj(d, driver[1]).SystemValue - old) < 1e-12
+    elif kind in ("transform", "translate"):
+        c = comp(asm, driver[1]) if isinstance(driver[1], str) else _cast(driver[1], "IComponent2")
+        t0 = _transform(c)
+
+        def apply(v):
+            if kind == "transform":
+                p = [x * 1e-3 for x in driver[2]]
+                _set_transform(c, rotate_about(t0, p, driver[3], math.radians(v)))
+            else:
+                u = _unit(tuple(float(x) for x in driver[2]))
+                t = list(t0)
+                for i in range(3):
+                    t[9 + i] = t0[9 + i] + u[i] * v * 1e-3
+                _set_transform(c, t)
+            if rebuild:
+                with quiet(check_dialogs=False):
+                    d.EditRebuild3()
+
+        def put_back():
+            _set_transform(c, t0)
+            return max(abs(a - b) for a, b in zip(_transform(c)[:12], t0[:12])) < 1e-12
+    else:
+        raise ValueError(f"unknown driver {driver!r}: ('dim', name) | ('transform', comp, point_mm, axis) | "
+                         "('translate', comp, dir)")
+    try:
+        for i, v in enumerate(values):
+            apply(v)
+            row = {"value": v}
+            row.update(_measure(asm, measure))
+            rows.append(row)
+            if i % 10 == 9:
+                print(f"sweep {i + 1}/{len(values)}: {row}")
+    finally:
+        if restore:
+            try:
+                restored = bool(put_back())
+            except Exception as ex:  # noqa: BLE001
+                restore_error = f"{type(ex).__name__}: {ex}"
+            if not restored:
+                print(f"WARNING: sweep could not verify the restore of {driver}: {restore_error}")
+    mins = {}
+    for r in rows:
+        for k, v in r.items():
+            if k != "value" and isinstance(v, (int, float)) and (k not in mins or v < mins[k][1]):
+                mins[k] = [r["value"], v]
+    return {"driver": list(driver), "rows": rows, "min": mins, "restored": restored,
+            "restore_error": restore_error}
+
+
+@_logged
+def reload(doc=None, discard=False):
+    """Reload a document from disk: close it without saving and open it again with
+    open_doc, then re-activate what was active. Refuses when it has unsaved changes
+    unless discard=True (the changes are then lost; the file on disk is untouched).
+    Returns the new IModelDoc2. [42 ReloadOrReplace scripts, 29 % failed on the
+    signature]"""
+    H = _H()
+    d = H._doc(doc)
+    path = d.GetPathName()
+    if not path:
+        raise ValueError(f"{d.GetTitle()} was never saved: nothing to reload")
+    if d.GetSaveFlag() and not discard:
+        raise RuntimeError(f"{d.GetTitle()} has unsaved changes: reload(doc, discard=True) to drop them")
+    act = _cast(H.swApp.ActiveDoc, "IModelDoc2")
+    act_path = act.GetPathName() if act is not None else None
+    ro = bool(d.IsOpenedReadOnly()) if hasattr(d, "IsOpenedReadOnly") else False
+    H.swApp.CloseDoc(d.GetTitle())
+    if H.swApp.GetOpenDocumentByName(path) is not None:
+        # still loaded by an open assembly: ReloadOrReplace (4 args on IModelDocExtension)
+        dd = _cast(H.swApp.GetOpenDocumentByName(path), "IModelDoc2")
+        r = _cast(dd.Extension, "IModelDocExtension").ReloadOrReplace(ro, path, True, True)
+        nd = dd
+        if r not in (0, None):
+            print(f"WARNING: ReloadOrReplace returned {r} ({H.enum_name('swComponentReloadError_e', r)})")
+    else:
+        nd = open_doc(path, readonly=ro)
+    if act_path and act_path.lower() != path.lower():
+        try:
+            activate(act_path)
+        except Exception:  # noqa: BLE001
+            pass
+    return nd
+
+
+@_logged
+def rename(doc=None, feature_or_name=None, new_name=None):
+    """Rename a feature (or mate) taken from the tree: checks the new name is free,
+    sets it and reads it back. Setting .Name on the object a create call returned
+    failed with 'Type mismatch' 13 times; the tree object works.
+    Returns {old, new, ok}."""
+    sw_guard.refuse_if_readonly("rename")
+    H = _H()
+    d = H._doc(doc)
+    old = feature_or_name if isinstance(feature_or_name, str) else _cast(feature_or_name, "IFeature").Name
+    if feature(d, new_name) is not None:
+        raise ValueError(f"a feature named '{new_name}' already exists in {d.GetTitle()}")
+    f = feature(d, old)
+    if f is None:
+        raise _not_found("feature", old, [x.Name for x in H.features(d, sub=True)])
+    try:
+        f.Name = new_name
+    except Exception:  # noqa: BLE001 - late-bound put as a fallback
+        from win32com.client import dynamic
+        dynamic.Dispatch(f._oleobj_).Name = new_name
+    ok = feature(d, new_name) is not None
+    return {"old": old, "new": new_name, "ok": ok}
+
+
+def report(*args, **kv):
+    """Print one compact JSON line (floats rounded, COM objects named), e.g.
+    report(part_check(d)) or report(gap=clearance(asm, "A-1", "B-1")). Also returns it."""
+    obj = kv if not args else (args[0] if len(args) == 1 and not kv else {"args": list(args), **kv})
+    s = swmcp_core.dumps(obj)
+    print(s)
+    return s

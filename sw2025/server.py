@@ -14,16 +14,24 @@ Outils :
   - sw_run_script  : exécute du Python avec `swApp` (ISldWorks typé) déjà connecté
   - sw_job_result  : résultat d'un script trop long, passé en tâche de fond
   - sw_tree        : audit du document actif en un appel (JSON)
-  - sw_screenshot  : capture de la vue du document actif (PNG)
+  - sw_screenshot  : capture de la vue du document actif (JPEG 1000 px par défaut)
   - sw_api_lookup  : signatures d'une interface / valeurs d'une énumération
+
+Résultats (mise à jour 2026-12, d'après 5 457 appels d'agents) : sw_run_script,
+sw_job_result, sw_tree et sw_ping rendent un JSON compact {ok, state, stdout, data,
+error, sw, ...} avec isError quand ok est faux. Une erreur porte une classe, la ligne,
+un conseil (hint) et, pour une erreur d'argument ou de nom, la signature tirée de la
+bibliothèque de types (swmcp_core.classify). Les retours `object` à type fixe sont
+typés automatiquement (sw_types.AUTO_CAST). Sortie plafonnée, le reste dans un fichier.
 
 Vitesse : chaque script tourne avec swApp.CommandInProgress = True et le
 rafraîchissement graphique de la vue active coupé (mode fast, par défaut).
 SolidWorks ne redessine plus l'interface après chaque appel : ~10x plus rapide
 hors processus. Tout est rétabli dans un finally, même si le script plante.
 
-Tâches de fond : un appel qui dépasse `wait_s` secondes (50 par défaut) rend la
-main avec un numéro de tâche au lieu de dépasser le délai du pont Claude <-> PC.
+Tâches de fond : un appel qui dépasse `wait_s` secondes (SWMCP_DEFAULT_WAIT_S, 50 par
+défaut pour le pont de Claude Desktop ; 290 conviennent à Claude Code) rend la main
+avec un numéro de tâche (state "running").
 Le script continue ; sw_job_result(id) récupère la sortie.
 
 Tous les appels COM passent par un seul thread dédié (COM initialisé une fois),
@@ -31,11 +39,13 @@ donc les tâches s'exécutent l'une après l'autre, dans l'ordre d'envoi.
 """
 
 import asyncio
+import difflib
 import importlib
 import io
 import itertools
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -51,12 +61,15 @@ from win32com.client import gencache
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import sw_guard  # noqa: E402
 import sw_helpers  # noqa: E402
+import sw_types  # noqa: E402
+import swmcp_core as core  # noqa: E402
 
 MIN_MAJOR = 33  # SolidWorks 2025 = révision 33.x
 LIBID_SLDWORKS = "{83A33D31-27C5-11CE-BFD4-00400513BB57}"
 LIBID_SWCONST = "{4687F359-55D0-4CD3-B6CF-2EB42C11F989}"
-DEFAULT_WAIT_S = 50  # le pont Claude <-> PC coupe vers 80-140 s
+DEFAULT_WAIT_S = core.default_wait_s()  # 50 par défaut (pont Claude Desktop) ; SWMCP_DEFAULT_WAIT_S pour Claude Code
 
 _executor = ThreadPoolExecutor(max_workers=1, initializer=pythoncom.CoInitialize,
                                thread_name_prefix="sw-com")
@@ -125,6 +138,8 @@ def _load_typelibs(major=None):
     cma, cmi = _pick_version(LIBID_SWCONST, major)
     gencache.EnsureModule(LIBID_SWCONST, 0, cma, cmi, bForDemand=False)
     _state["mod"] = mod
+    sw_types.install(mod, _cast)  # retours `object` à type fixe : rendus déjà typés
+    sw_guard.install(mod)  # enregistrements / exports : refusés en lecture seule ou sous SWMCP_DENY_PATHS
     return mod
 
 
@@ -257,17 +272,52 @@ def _fast_on(sw):
 
 
 # ---------------------------------------------------------------- tâches
+# Chaque tâche rend un dict (ok, stdout, error, data, sw, notes) ; _wait_job en fait
+# l'enveloppe unique décrite dans swmcp_core.envelope. Une tâche ne lève jamais.
 _jobs = {}
 _job_ids = itertools.count(1)
 
 
+def _jobs_file():
+    """jobs.json : tâches en cours, lisible par un chien de garde même si le thread COM
+    est bloqué (un script figé par une boîte de dialogue ne peut pas être interrompu)."""
+    try:
+        rows = []
+        for jid, j in _jobs.items():
+            f = j["fut"]
+            rows.append({"job_id": jid, "label": j["label"], "t_start": j["t_wall"],
+                         "state": "done" if f.done() else ("running" if f.running() else "queued"),
+                         "first_line": j.get("first_line")})
+        p = os.path.join(core.data_dir(), "jobs.json")
+        with open(p + ".tmp", "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"server_pid": os.getpid(), "t": time.time(), "jobs": rows}, fh)
+        os.replace(p + ".tmp", p)
+    except Exception:  # noqa: BLE001 - la tenue du fichier ne doit jamais gêner une tâche
+        pass
+
+
 def _safe(fn):
-    """Renvoie l'erreur complète en texte au lieu d'un message générique."""
+    """Pour les appels texte (sw_api_lookup) : l'erreur complète en texte."""
     def wrapper(*a):
         try:
             return fn(*a)
         except Exception:
             return "ERREUR :\n" + traceback.format_exc()
+    return wrapper
+
+
+def _guard(fn):
+    """Corps de tâche : une exception devient un dict d'erreur classée, jamais une levée."""
+    def wrapper(*a):
+        try:
+            return fn(*a)
+        except Exception as e:  # noqa: BLE001
+            tb = traceback.format_exc()
+            err = core.classify(type(e).__name__, str(e), tb, signatures=_member_signatures, members=_members)
+            if err["kind"] == "script_error":
+                err["kind"] = "server_error"
+            err["traceback"] = core.short_traceback(tb)
+            return {"ok": False, "stdout": "", "error": err}
     return wrapper
 
 
@@ -279,11 +329,14 @@ def _busy():
     return None
 
 
-def _start_job(label, fn, *args):
+def _start_job(label, fn, *args, first_line=None):
     out = io.StringIO()
     jid = next(_job_ids)
-    fut = _executor.submit(_safe(fn), *args, out)
-    _jobs[jid] = {"fut": fut, "out": out, "t0": time.monotonic(), "label": label}
+    fut = _executor.submit(_guard(fn), *args, out)
+    _jobs[jid] = {"fut": fut, "out": out, "t0": time.monotonic(), "t_wall": time.time(), "label": label,
+                  "first_line": first_line}
+    fut.add_done_callback(lambda _f: _jobs_file())
+    _jobs_file()
     return jid
 
 
@@ -291,65 +344,104 @@ def _tail(text, n=3000):
     return text if len(text) <= n else "…(début coupé)…\n" + text[-n:]
 
 
+def _finish(jid, job, r):
+    """Résultat d'une tâche terminée -> enveloppe (sortie plafonnée, le reste dans un fichier)."""
+    stdout = r.get("stdout")
+    if stdout is None:
+        stdout = job["out"].getvalue()
+    capped, cut = core.cap_text(stdout)
+    out_file = core.spill(stdout, f"job{jid}") if cut else None
+    data = r.get("data")
+    if data is not None:
+        txt = core.dumps(data)
+        if len(txt) > core.max_output_chars():
+            out_file = core.spill(txt, f"job{jid}_data")
+            data = {"truncated": True, "chars": len(txt), "file": out_file}
+    return core.envelope(r.get("ok", True), capped, r.get("error"), "done", jid,
+                         time.monotonic() - job["t0"], data, r.get("sw"), r.get("notes"), out_file, cut)
+
+
 async def _wait_job(jid, wait_s):
     job = _jobs.get(jid)
     if job is None:
-        return f"Tâche {jid} inconnue : déjà lue, ou serveur redémarré depuis."
+        return core.envelope(False, state="unknown_job", job_id=jid, error={
+            "kind": "unknown_job", "type": None, "message": f"job {jid} unknown",
+            "hint": "Already read (a result is given once), or the server restarted. sw_job_result(0) lists jobs."})
     fut = job["fut"]
     if not fut.done():
         try:
             await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(fut)), timeout=max(0.0, wait_s))
         except (asyncio.TimeoutError, TimeoutError):
             elapsed = time.monotonic() - job["t0"]
-            if fut.running():
-                etat = f"toujours en cours après {elapsed:.0f} s"
-            else:
-                b = _busy()
-                etat = "en attente" + (f" derrière la tâche {b[0]}" if b else "")
-            partial = job["out"].getvalue()
-            return (f"[tâche {jid}] {job['label']} : {etat}. SolidWorks continue ; "
-                    f"appeler sw_job_result({jid}) pour la suite."
-                    + (f"\n--- sortie partielle ---\n{_tail(partial)}" if partial else ""))
+            b = _busy()
+            state = "running" if fut.running() else "queued"
+            note = (f"still running after {elapsed:.0f} s; SolidWorks keeps going. Call sw_job_result({jid}, "
+                    f"wait_s=...) for the rest" if state == "running" else
+                    f"queued behind job {b[0] if b else '?'}; call sw_job_result({jid})")
+            return core.envelope(True, _tail(job["out"].getvalue()), None, state, jid, elapsed, notes=[note])
     del _jobs[jid]
-    return fut.result()
+    _jobs_file()
+    return _finish(jid, job, fut.result())
 
 
-async def _submit(label, fn, *args, wait_s=DEFAULT_WAIT_S):
-    return await _wait_job(_start_job(label, fn, *args), wait_s)
+async def _submit(label, fn, *args, wait_s=None, first_line=None):
+    return await _wait_job(_start_job(label, fn, *args, first_line=first_line),
+                           DEFAULT_WAIT_S if wait_s is None else wait_s)
 
 
 def _jobs_summary():
-    if not _jobs:
-        return "Aucune tâche en cours ou non lue."
     now = time.monotonic()
-    lines = []
+    rows = []
     for jid, j in _jobs.items():
         f = j["fut"]
-        etat = "terminée (non lue)" if f.done() else ("en cours" if f.running() else "en attente")
-        lines.append(f"  {jid} : {j['label']} - {etat}, {now - j['t0']:.0f} s")
-    return "Tâches :\n" + "\n".join(lines)
+        rows.append({"job_id": jid, "label": j["label"], "age_s": round(now - j["t0"]),
+                     "state": "done_unread" if f.done() else ("running" if f.running() else "queued")})
+    return {"ok": True, "jobs": rows}
+
+
+# ---------------------------------------------------------------- état après un appel
+def _sw_state(h=None):
+    """Document actif et boîtes de dialogue après un script (jamais d'exception)."""
+    st = {}
+    try:
+        doc = _active_doc()
+        st["active_doc"] = doc.GetTitle() if doc is not None else None
+        st["active_dirty"] = bool(doc.GetSaveFlag()) if doc is not None else None
+    except Exception:  # noqa: BLE001
+        st["active_doc"] = None
+    try:
+        h = h or _helpers(_get_sw())
+        st["dialogs"] = [{"title": d.title, "class": d.cls, "modal": d.modal} for d in h.dialogs()]
+    except Exception:  # noqa: BLE001
+        st["dialogs"] = None
+    return st
 
 
 # ---------------------------------------------------------------- ping
+_DOC_KIND = {1: "part", 2: "assembly", 3: "drawing"}
+
+
 def _ping(_out=None):
     sw = _get_sw()
     rev = sw.RevisionNumber()
-    warn = ""
-    if _state["major"] < MIN_MAJOR:
-        warn = (f"\nATTENTION : révision {rev} < {MIN_MAJOR} (SolidWorks 2025). "
-                "Utiliser plutôt le serveur sw2017 pour cette version.")
     doc = _active_doc()
-    if doc is None:
-        active = "aucun document actif"
-    else:
-        types = {1: "pièce", 2: "assemblage", 3: "mise en plan"}
-        t = doc.GetType()
-        active = f"{doc.GetTitle()} ({types.get(t, t)}) - {doc.GetPathName() or '(non enregistré)'}"
-    return f"SolidWorks {rev} répond (liaison anticipée). Document actif : {active}{warn}"
+    active = None
+    if doc is not None:
+        active = {"title": doc.GetTitle(), "type": _DOC_KIND.get(doc.GetType(), doc.GetType()),
+                  "path": doc.GetPathName() or None, "dirty": bool(doc.GetSaveFlag())}
+    st = _sw_state()
+    nxt, hint = core.ping_next(True, dialogs=st.get("dialogs") or [])
+    r = {"ok": True, "running": True, "revision": rev, "binding": "early", "active_doc": active,
+         "dialogs": st.get("dialogs"), "autocast": sw_types.enabled(), "default_wait_s": DEFAULT_WAIT_S,
+         **sw_guard.status(),
+         "next": nxt, "hint": hint}
+    if (_state["major"] or MIN_MAJOR) < MIN_MAJOR:
+        r["warning"] = f"revision {rev} < {MIN_MAJOR} (SolidWorks 2025): use the sw2017 server for this version"
+    return {"ok": True, "stdout": "", "data": r}
 
 
 # ---------------------------------------------------------------- script
-def _run_script(code, fast, out):
+def _run_script(code, fast, autocast, filename, out):
     sw = _get_sw()
     h = _helpers(sw)
 
@@ -373,21 +465,42 @@ def _run_script(code, fast, out):
         "state": _state["vars"],
         "g": _g,
         "print": _print,
+        "open": sw_guard.guarded_open(),
     }
     ns.update({name: getattr(h, name) for name in h.__all__})
     h.print = _print  # timed() et autres helpers écrivent dans la même sortie
-    restore = _fast_on(sw) if fast else None
     try:
-        exec(compile(code, "<sw_script>", "exec"), ns)
-    except Exception:
-        out.write("\n--- ERREUR ---\n" + traceback.format_exc())
+        h._cad_tools.print = _print  # report(), sweep() : même sortie
+    except AttributeError:
+        pass
+    notes = []
+    use_ac = bool(autocast) and not core.late_bound_style(code)
+    if autocast and not use_ac:
+        notes.append("auto-cast off for this script: it reads a method without parentheses (late-bound style)")
+    old_ac = sw_types.set_enabled(use_ac)
+    restore = _fast_on(sw) if fast else None
+    err = None
+    try:
+        exec(compile(code, filename, "exec"), ns)
+    except Exception as e:  # noqa: BLE001
+        tb = traceback.format_exc()
+        err = core.classify(type(e).__name__, str(e), tb, code, filename,
+                            signatures=_member_signatures, members=_members)
+        err["traceback"] = core.short_traceback(tb, filename)
     finally:
         if restore:
             restore()
-    return out.getvalue() or "(script terminé, aucune sortie)"
+        sw_types.set_enabled(old_ac)
+    data = ns.get("result")
+    if not isinstance(data, (dict, list, tuple, str, int, float, bool)):
+        data = None
+    else:
+        data = core.jsonable(data)
+    return {"ok": err is None, "stdout": out.getvalue(), "error": err, "data": data,
+            "sw": _sw_state(h), "notes": notes or None}
 
 
-def _tree(max_components, with_mates, with_refs, out):
+def _tree(max_components, with_mates, with_refs, detail, out):
     sw = _get_sw()
     h = _helpers(sw)
     restore = _fast_on(sw)
@@ -395,11 +508,13 @@ def _tree(max_components, with_mates, with_refs, out):
         res = h.tree(None, max_components, with_mates, with_refs)
     finally:
         restore()
-    return json.dumps(res, ensure_ascii=False, indent=1, default=str)
+    if detail != "full":
+        res = core.tree_summary(res)
+    return {"ok": True, "stdout": "", "data": core.jsonable(res)}
 
 
 # ---------------------------------------------------------------- screenshot
-def _screenshot(width: int, height: int):
+def _screenshot(width: int, height: int, fmt: str = "jpeg", quality: int = 75):
     from PIL import Image as PILImage
 
     doc = _active_doc()
@@ -412,8 +527,12 @@ def _screenshot(width: int, height: int):
     if not ok or not os.path.exists(tmp):
         raise RuntimeError("SaveBMP a échoué.")
     buf = io.BytesIO()
-    PILImage.open(tmp).save(buf, format="PNG")
-    return buf.getvalue()
+    img = PILImage.open(tmp)
+    if fmt == "png":
+        img.save(buf, format="PNG")
+    else:
+        img.convert("RGB").save(buf, format="JPEG", quality=int(quality))
+    return buf.getvalue(), doc.GetTitle()
 
 
 # ---------------------------------------------------------------- api lookup
@@ -503,11 +622,61 @@ def _describe(ti, contains):
     return "\n".join(lines)
 
 
+_sig_cache = {}
+
+
+def _member_signatures(name, limit=3):
+    """Signatures du membre `name` (nom exact) dans toutes les interfaces, pour les joindre
+    à une erreur de type ou de nom : l'agent n'a plus besoin d'un sw_api_lookup séparé."""
+    if not name:
+        return None
+    if name in _sig_cache:
+        return _sig_cache[name]
+    hits = []
+    pat = re.compile(r"\b" + re.escape(name) + r"\(")
+    for lib in _typelibs().values():
+        for i in range(lib.GetTypeInfoCount()):
+            ti = lib.GetTypeInfo(i)
+            try:
+                if ti.GetTypeAttr().typekind == pythoncom.TKIND_ENUM:
+                    continue
+                if not any(ti.GetNames(ti.GetFuncDesc(k).memid)[0] == name
+                           for k in range(ti.GetTypeAttr().cFuncs)):
+                    continue
+                lines = _describe(ti, name).splitlines()
+                own = [ln.strip() for ln in lines[1:] if pat.search(ln)]
+                if own:
+                    hits.append(lines[0].split(" - ")[0] + ": " + "; ".join(own))
+            except Exception:  # noqa: BLE001
+                continue
+            if len(hits) >= limit:
+                break
+    res = "\n".join(hits) or None
+    _sig_cache[name] = res
+    return res
+
+
+def _members(interface):
+    """Noms des membres d'une interface (pour 'noms les plus proches')."""
+    ti = _find_typeinfo(interface)
+    if ti is None:
+        return []
+    attr = ti.GetTypeAttr()
+    names = {ti.GetNames(ti.GetFuncDesc(k).memid)[0] for k in range(attr.cFuncs)}
+    return sorted(names)
+
+
+def _all_type_names():
+    return [lib.GetDocumentation(i)[0] for lib in _typelibs().values() for i in range(lib.GetTypeInfoCount())]
+
+
 def _api_lookup(interface: str, contains: str):
     if interface:
         ti = _find_typeinfo(interface)
         if ti is None:
-            return f"'{interface}' introuvable. Appeler sw_api_lookup('', '{interface}') pour chercher par nom."
+            near = difflib.get_close_matches(interface, _all_type_names(), n=5, cutoff=0.6)
+            return (f"'{interface}' introuvable." + (f" Noms proches : {', '.join(near)}." if near else "")
+                    + f" Chercher par nom : sw_api_lookup('', '{interface}').")
         return _describe(ti, contains)
     if not contains:
         return "Donner une interface (ex. 'IModelDocExtension') ou un texte à chercher dans les noms."
@@ -522,104 +691,135 @@ def _api_lookup(interface: str, contains: str):
 
 
 # ---------------------------------------------------------------- serveur MCP
+def _result(env, raw=False):
+    """Enveloppe -> CallToolResult : texte JSON compact, isError quand ok est faux."""
+    from mcp_types import CallToolResult, TextContent
+    try:
+        text = core.render_text(env) if raw else json.dumps(env, ensure_ascii=False, default=str)
+    except Exception as e:  # noqa: BLE001 - l'enveloppe elle-même ne lève jamais
+        env = {"ok": False, "state": "done", "error": {"kind": "server_error", "message": repr(e)[:300]}}
+        text = json.dumps(env)
+    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=not env.get("ok", False))
+
+
+SCRIPT_DOC = """Run Python inside SolidWorks 2025+ (COM, early binding). Returns JSON:
+{ok, state, job_id, elapsed_s, stdout, data, error:{kind, line, code, message, hint, signature, traceback},
+ sw:{active_doc, active_dirty, dialogs}, notes}. isError is set when ok is false.
+Read error.hint first: it names the fix (right API name, signature of the method, helper to use).
+
+Give `code`, or `path` to a .py file (preferred for long scripts: tracebacks name the file).
+Set a variable `result = {...}` to return structured data in `data` (rounded, JSON-safe).
+stdout is capped (SWMCP_MAX_OUTPUT, 20k chars): the full text goes to `output_file`.
+
+HELPERS FIRST (all preloaded, units in key suffixes: _mm, _mm3, _g, _deg):
+  comp(name) / comps(pattern)            exact component lookup, LookupError with closest names
+  feature(doc, name), features(doc), ftype(f), mates(asm)  (mates skips folders, lists InPlace)
+  dim(doc, "D1@Sketch1") / set_dim(doc, name, value_mm=|value_deg=)  rebuild + revert on new errors
+  mass(doc_or_comp), bodies(doc_or_comp)
+  interference(asm, a, others=None), clearance(asm, a, b), clearances(asm, a)
+  sweep(asm, driver, values, measure)    pose / dimension sweep, ALWAYS restored and verified
+  part_check, asm_check, inventory, inventory_diff, flat_mill_check, fillet_record / fillet_reapply
+  open_doc, opened(path), activate, close_doc, reload(doc), rename(doc, f, new), quiet(), dialogs()
+  save_verified(doc) (only after a backup; never save without the user's agreement), export_step
+  report(obj) prints one compact JSON line. Sketches: sketch_* (docs/SKETCH_METHOD.md).
+Globals: swApp, active_doc(), as_specific(d), cast(obj,"IFeature"), C (swconst), enum_name, VARIANT,
+pythoncom, state (dict kept between calls; the namespace itself is fresh each call), json, math, os, re, time.
+Auto-cast: members with a fixed `object` return type (FirstFeature, Extension-like getters, GetSurface,
+GetComponents, GetBodies2, GetFaces, ...) come back typed; cast() by hand still works.
+Methods need parentheses: doc.GetTitle(). ByRef: `out` params are not passed, `inout` are (e.g. 0);
+both come back in a tuple: ok, err, warn = doc.Save3(1, 0, 0). API units: m, rad.
+fast=True (default): CommandInProgress + frozen view (~10x faster), restored at the end.
+wait_s: after that the call returns state "running" + job_id; the script goes on; sw_job_result(job_id)
+collects it. Default from SWMCP_DEFAULT_WAIT_S (50 s; 290 suits Claude Code). Scripts run one at a time.
+Avoid anything that opens a modal dialog. raw=True returns the old plain-text form."""
+
+
 def _build_server():
     from mcp.server.mcpserver import MCPServer, Image
+    from mcp_types import CallToolResult
 
     mcp = MCPServer("solidworks-2025")
 
+    def _wait(w):
+        return DEFAULT_WAIT_S if w is None or w <= 0 else float(w)
+
     @mcp.tool()
-    async def sw_ping() -> str:
-        """Appel léger : vérifie que SolidWorks (2025+) répond et donne le document actif.
-        À appeler avant tout travail. Répond tout de suite si une tâche occupe SolidWorks."""
+    async def sw_ping() -> CallToolResult:
+        """Light check that SolidWorks 2025+ answers. JSON: {ok, running, revision, active_doc:{title,
+        type, path, dirty}, dialogs, next, hint}. `next` is one of ok | busy_wait | dialog_open |
+        sw_not_running: do what `hint` says. Answers at once while a job holds SolidWorks."""
         b = _busy()
         if b:
             jid, j = b
-            return (f"SolidWorks occupé par la tâche {jid} ({j['label']}, "
-                    f"{time.monotonic() - j['t0']:.0f} s). sw_job_result({jid}) pour la suivre.")
-        return await _submit("ping", _ping, wait_s=20)
+            busy = {"job_id": jid, "label": j["label"], "age_s": round(time.monotonic() - j["t0"])}
+            nxt, hint = core.ping_next(True, busy=busy)
+            return _result({"ok": True, "running": True, "busy": busy, "next": nxt, "hint": hint})
+        env = await _submit("ping", _ping, wait_s=20)
+        if env.get("state") != "done":
+            return _result({"ok": True, "running": True, "next": "busy_wait", "job_id": env.get("job_id"),
+                            "hint": f"SolidWorks did not answer within 20 s; sw_job_result({env.get('job_id')})"})
+        if env.get("data") is None and env.get("error"):
+            nxt, hint = core.ping_next(False, error_kind=env["error"].get("kind"))
+            return _result({"ok": False, "running": False, "next": nxt, "hint": hint, "error": env["error"]})
+        return _result(env["data"] if env.get("data") else env)
+
+    @mcp.tool(description=SCRIPT_DOC)
+    async def sw_run_script(code: str = "", path: str = "", fast: bool = True, wait_s: float = 0,
+                            raw: bool = False, autocast: bool = True) -> CallToolResult:
+        filename = "<sw_script>"
+        if path and code:
+            return _result(core.envelope(False, error={"kind": "bad_arguments", "message": "both code and path",
+                                                       "hint": "give code or path, not both"}), raw)
+        if path:
+            try:
+                code, filename = core.read_script(path)
+            except Exception as e:  # noqa: BLE001
+                return _result(core.envelope(False, error={"kind": "file_not_found", "message": str(e),
+                                                           "hint": "give an absolute path to a .py file"}), raw)
+        if not code.strip():
+            return _result(core.envelope(False, error={"kind": "bad_arguments", "message": "empty script",
+                                                       "hint": "give code or path"}), raw)
+        first = next((ln.strip() for ln in code.splitlines() if ln.strip()), "")[:120]
+        env = await _submit("script", _run_script, code, fast, autocast, filename,
+                            wait_s=_wait(wait_s), first_line=first)
+        return _result(env, raw)
 
     @mcp.tool()
-    async def sw_run_script(code: str, fast: bool = True, wait_s: int = DEFAULT_WAIT_S) -> str:
-        """Exécute du code Python dans le contexte SolidWorks 2025+ (API COM, liaison anticipée).
-
-        Variables disponibles dans le script :
-          swApp          : ISldWorks typé, connecté à la session ouverte
-          active_doc()   : document actif typé IModelDoc2 (ou None)
-          as_specific(d) : d typé IPartDoc / IAssemblyDoc / IDrawingDoc selon son genre
-          cast(obj, "IFeature") : conversion vers une interface typée (comme un cast C#).
-                           Les méthodes renvoyant `object` donnent un objet non typé :
-                           le caster avant usage, ex. cast(doc.Extension, "IModelDocExtension")
-          C              : constantes swconst (C.swDocPART, C.swSaveAsCurrentVersion...)
-          enum_name("swMateType_e", 1) : nom d'une valeur d'énumération
-          sw             : module des enveloppes sldworks (classes I*)
-          VARIANT, pythoncom : paramètres typés / tableaux (ex. VARIANT(pythoncom.VT_ARRAY|pythoncom.VT_R8, [...]))
-          state          : dict persistant entre deux appels (et entre tâches)
-          json           : module json
-        Fonctions utilitaires (sw_helpers.py, aussi via h.) :
-          docs(), components(asm=None, top_only=False), find_component(cle), find_components(cle),
-          comp_doc(comp), features(doc=None, sub=False), mates(asm=None), whats_wrong(doc=None),
-          external_refs(doc=None), world_point(comp, xyz), world_vector(comp, v), cylinders(comp),
-          coaxial(comp_a, comp_b, tol=1e-5), snapshot_positions(), compare_positions(avant, apres),
-          save_dirty(dry_run=False), timed("label") (with), tree(doc=None)
-        Esquisses (mode d'emploi : docs/SKETCH_METHOD.md ; rien n'est enregistré) :
-          sketch_audit(doc=None)                  : esquisses sous-contraintes modifiables
-          sketch_describe(doc, nom)               : cotes et relations d'une esquisse, en clair
-          sketch_define(doc=None, sketches=None)  : relations + cotes d'intention, une pièce par appel
-          sketch_spline_redraw(doc, nom, tol_mm)  : splines -> lignes et arcs tangents, puis contraint
-          sketch_snapshot(doc) / sketch_compare(avant, apres) : vérification avant / après
-          sketch_children(chemin_maitre, dossiers) : pièces dérivées d'un maître
-          sketch_children_snapshot(chemins) / sketch_children_compare(avant) : dérivées avant / après
-          sketch_usage(doc, dossiers)             : à quoi sert chaque esquisse (information)
-          sketch_delete_unused(doc, sketches, dossiers, dry_run=True) : seulement sur demande explicite
-        Règle esquisses : toute esquisse doit finir totalement contrainte, avec des cotes
-        d'intention de conception, via sketch_define (même une esquisse sans usage ; ne rien
-        supprimer). Jamais de cotation automatique en force (FullyDefineSketch...). Pas de
-        spline : la remplacer avec sketch_spline_redraw.
-        Les méthodes s'appellent avec des parenthèses : doc.GetTitle(). Paramètres ByRef :
-        `out` -> ne pas les passer ; `inout` -> passer une valeur (ex. 0). Les deux reviennent
-        dans un tuple (retour, sortie1, ...) : ok, err, warn = doc.Save3(C.swSaveAsOptions_Silent, 0, 0).
-        Vérifier une signature avec sw_api_lookup avant de l'utiliser. Unités API : m, rad.
-
-        fast=True (défaut) : CommandInProgress + vue figée pendant le script (~10x plus rapide),
-          rétablis à la fin. Mettre fast=False si le script doit voir l'écran se mettre à jour
-          (ex. SaveBMP dans le script).
-        wait_s : au-delà, l'appel rend la main avec un numéro de tâche ; le script continue
-          et sw_job_result(id) donne la suite. Les scripts passent l'un après l'autre.
-        Le code s'exécute au niveau module. Utiliser print() pour renvoyer des résultats.
-        Éviter tout ce qui ouvre une boîte de dialogue modale.
-        Ne pas enregistrer de document sans accord de l'utilisateur.
-        """
-        return await _submit("script", _run_script, code, fast, wait_s=wait_s)
-
-    @mcp.tool()
-    async def sw_job_result(job_id: int = 0, wait_s: int = DEFAULT_WAIT_S) -> str:
-        """Résultat d'une tâche passée en fond (sw_run_script ou sw_tree trop long).
-        Attend jusqu'à wait_s secondes. job_id=0 : liste les tâches en cours ou non lues.
-        Un résultat n'est rendu qu'une fois."""
+    async def sw_job_result(job_id: int = 0, wait_s: float = 0, raw: bool = False) -> CallToolResult:
+        """Result of a job that outlived wait_s (sw_run_script or sw_tree): same JSON as sw_run_script.
+        Waits up to wait_s (default SWMCP_DEFAULT_WAIT_S). job_id=0 lists running / unread jobs.
+        A result is given once."""
         if not job_id:
-            return _jobs_summary()
-        return await _wait_job(job_id, wait_s)
+            return _result(_jobs_summary())
+        return _result(await _wait_job(job_id, _wait(wait_s)), raw)
 
     @mcp.tool()
-    async def sw_tree(max_components: int = 500, with_mates: bool = True, with_refs: bool = True,
-                      wait_s: int = DEFAULT_WAIT_S) -> str:
-        """Audit du document actif en un appel, en JSON :
-        - assemblage : composants (chemin, configuration, état résolu/allégé/supprimé, fixe,
-          flexible, statut de contrainte), contraintes avec leurs entités et erreurs,
-        - pièce : fonctions de l'arbre avec erreurs,
-        - mise en plan : feuilles et vues avec modèle référencé,
-        - toujours : liste « Qu'est-ce qui ne va pas ? » et références externes."""
-        return await _submit("sw_tree", _tree, max_components, with_mates, with_refs, wait_s=wait_s)
+    async def sw_tree(detail: str = "summary", max_components: int = 500, with_mates: bool = True,
+                      with_refs: bool = True, wait_s: float = 0) -> CallToolResult:
+        """Audit of the active document in one call, JSON in `data`.
+        detail="summary" (default): counts plus only what needs attention (What's Wrong, features or
+        mates in error, components not fully defined, broken references).
+        detail="full": every component (path, config, state, fixed, flexible, constraint status),
+        every mate with its entities and error, part features, drawing sheets and views."""
+        env = await _submit("sw_tree", _tree, max_components, with_mates, with_refs, detail,
+                            wait_s=_wait(wait_s))
+        return _result(env)
 
     @mcp.tool()
-    async def sw_screenshot(width: int = 1600, height: int = 1000) -> Image:
-        """Capture PNG de la fenêtre du document actif (pièce, assemblage ou mise en plan)."""
+    async def sw_screenshot(max_side: int = 1000, width: int = 0, height: int = 0,
+                            format: str = "jpeg", quality: int = 75) -> Image:
+        """Picture of the active document window (SaveBMP), JPEG 1000 px wide by default (cheaper than
+        the old 1600x1000 PNG). width/height override max_side; format="png" for exact colours.
+        Change the view in SolidWorks before, not in a fast=True script (hang risk)."""
         b = _busy()
         if b:
-            raise RuntimeError(f"SolidWorks occupé par la tâche {b[0]} : réessayer après sw_job_result({b[0]}).")
+            raise RuntimeError(f"SolidWorks busy with job {b[0]}: call sw_job_result({b[0]}) first.")
+        w = int(width) if width else int(max_side)
+        hh = int(height) if height else int(round(w * 0.625))
+        fmt = "png" if str(format).lower() == "png" else "jpeg"
         loop = asyncio.get_running_loop()
-        data = await loop.run_in_executor(_executor, _screenshot, width, height)
-        return Image(data=data, format="png")
+        data, _title = await loop.run_in_executor(_executor, _screenshot, w, hh, fmt, quality)
+        return Image(data=data, format=fmt)
 
     @mcp.tool()
     async def sw_api_lookup(interface: str = "", contains: str = "") -> str:
@@ -631,7 +831,8 @@ def _build_server():
         - interface="swDocumentTypes_e"           : valeurs d'une énumération
         - interface="", contains="Explode"        : noms d'interfaces/énumérations contenant "Explode"
         Paramètres `out` : ne pas les passer. `inout` : passer une valeur (ex. 0).
-        Les deux reviennent dans le tuple de retour en Python."""
+        Les deux reviennent dans le tuple de retour en Python.
+        Une erreur de sw_run_script joint déjà la signature de la méthode en cause (error.signature)."""
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_lookup_executor, _safe(_api_lookup), interface, contains)
 

@@ -20,6 +20,8 @@ from contextlib import contextmanager
 import pythoncom
 from win32com.client import VARIANT
 
+import sw_guard  # lecture seule / chemins interdits (SWMCP_READONLY, SWMCP_DENY_PATHS)
+
 __all__ = [
     "docs", "components", "find_component", "find_components", "comp_doc",
     "features", "mates", "whats_wrong", "external_refs",
@@ -123,36 +125,50 @@ def _err(feat):
     return {"code": code, "nom": enum_name("swFeatureError_e", code), "avertissement": bool(warn)}
 
 
-def mates(asm=None):
-    """Contraintes de l'assemblage : liste de dicts
-    {nom, type, supprimee, erreur, entites: [{composant, type}], feature, mate}."""
-    _, d = _asm(asm)
-    out = []
-    for f in features(d):
-        if f.GetTypeName2() != "MateGroup":
-            continue
-        s = cast(f.GetFirstSubFeature(), "IFeature")
-        while s is not None:
-            m = cast(s.GetSpecificFeature2(), "IMate2")
+def _mate_walk(group, out, folder=None):
+    s = cast(group.GetFirstSubFeature(), "IFeature")
+    while s is not None:
+        tn = s.GetTypeName2()
+        if tn == "FtrFolder":  # mate folders: recurse (41 IMate2 cast failures came from them)
+            _mate_walk(s, out, s.Name)
+        else:
+            try:
+                m = cast(s.GetSpecificFeature2(), "IMate2")
+            except TypeError:  # InPlace mates and other sub-features without IMate2
+                m = None
+            ents = []
             if m is not None:
-                ents = []
                 for i in range(m.GetMateEntityCount()):
-                    e = m.MateEntity(i)
+                    e = cast(m.MateEntity(i), "IMateEntity2")
                     rc = e.ReferenceComponent
                     ents.append({
                         "composant": rc.Name2 if rc is not None else None,
                         "type": enum_name("swSelectType_e", e.ReferenceType2),
                     })
-                out.append({
-                    "nom": s.Name,
-                    "type": enum_name("swMateType_e", m.Type),
-                    "supprimee": bool(s.IsSuppressed()),
-                    "erreur": _err(s),
-                    "entites": ents,
-                    "feature": s,
-                    "mate": m,
-                })
-            s = cast(s.GetNextSubFeature(), "IFeature")
+            typ = enum_name("swMateType_e", m.Type) if m is not None else (
+                "inplace" if "InPlace" in tn else tn)
+            err = _err(s)
+            out.append({
+                "nom": s.Name, "type": typ, "supprimee": bool(s.IsSuppressed()), "erreur": err,
+                "entites": ents, "feature": s, "mate": m,
+                # English keys (same values) for the toolbox style
+                "name": s.Name, "suppressed": bool(s.IsSuppressed()), "error": err,
+                "entities": ents, "folder": folder, "type_name": tn,
+            })
+        s = cast(s.GetNextSubFeature(), "IFeature")
+
+
+def mates(asm=None):
+    """Contraintes de l'assemblage : liste de dicts
+    {nom, type, supprimee, erreur, entites: [{composant, type}], feature, mate}
+    plus les mêmes valeurs en anglais {name, suppressed, error, entities, folder, type_name}.
+    Descend dans les dossiers de contraintes ; une contrainte sans IMate2 (InPlace) est
+    listée avec type 'inplace' et mate None, au lieu de faire échouer l'appel."""
+    _, d = _asm(asm)
+    out = []
+    for f in features(d):
+        if f.GetTypeName2() == "MateGroup":
+            _mate_walk(f, out)
     return out
 
 
@@ -269,6 +285,8 @@ def save_dirty(dry_run=False):
     """Enregistre tous les documents ouverts modifiés et déjà nommés (pièces d'abord,
     puis assemblages, puis mises en plan). À n'utiliser qu'avec l'accord de l'utilisateur.
     dry_run=True liste seulement. Renvoie [{document, ok, erreurs, avertissements}]."""
+    if not dry_run:
+        sw_guard.refuse_if_readonly("save_dirty")
     order = {C.swDocPART: 0, C.swDocASSEMBLY: 1, C.swDocDRAWING: 2}
     todo = [d for d in docs() if d.GetSaveFlag() and d.GetPathName()]
     todo.sort(key=lambda d: order.get(d.GetType(), 3))
@@ -336,7 +354,9 @@ def tree(doc=None, max_components=500, with_mates=True, with_refs=True):
         if len(comps) > max_components:
             res["composants_tronques"] = len(comps) - max_components
         if with_mates:
-            res["contraintes"] = [{k: v for k, v in m.items() if k not in ("feature", "mate")} for m in mates(d)]
+            drop = ("feature", "mate", "name", "suppressed", "error", "entities", "type_name")
+            res["contraintes"] = [{k: v for k, v in m.items() if k not in drop
+                                   and not (k == "folder" and v is None)} for m in mates(d)]
     elif kind == C.swDocPART:
         res["fonctions"] = [
             {"nom": f.Name, "type": f.GetTypeName2(), "supprimee": bool(f.IsSuppressed()), "erreur": _err(f)}
@@ -1696,6 +1716,7 @@ def sketch_define(doc=None, sketches=None, equal="chain", align_centres=False, d
         reconstruction_seule {...}, verification {...}}
     ok global = toutes les esquisses traitees sont totalement contraintes ET la verification passe.
     Le document doit etre une piece ouverte ; il est active (les cotes l'exigent)."""
+    sw_guard.refuse_if_readonly("sketch_define")
     d = _doc(doc)
     if d.GetType() != C.swDocPART:
         raise RuntimeError("sketch_define travaille piece par piece (document : %s)." % d.GetTitle())
@@ -2024,6 +2045,7 @@ def sketch_spline_redraw(doc=None, nom=None, tol_mm=0.01, define=True, verify=Tr
     Apres un redessin dans une piece maitre : reconstruire et verifier chaque piece derivee
     (sketch_children, sketch_snapshot, sketch_compare) : les faces issues de la spline sont
     remplacees par plusieurs faces, une reference a l'ancienne face peut se perdre."""
+    sw_guard.refuse_if_readonly("sketch_spline_redraw")
     d = _doc(doc)
     if d.GetType() != C.swDocPART:
         raise RuntimeError("sketch_spline_redraw travaille dans une piece.")
@@ -2210,6 +2232,8 @@ def sketch_delete_unused(doc=None, sketches=None, dossiers=None, dry_run=True, k
     verification = sketch_compare avant / apres : volume identique, aucune erreur de reconstruction.
     A faire ensuite par l'appelant : reconstruire les pieces derivees (sketch_children_compare) et
     les assemblages qui utilisent la piece, et verifier qu'aucune contrainte n'a perdu sa reference."""
+    if not dry_run:
+        sw_guard.refuse_if_readonly("sketch_delete_unused")
     d = _doc(doc)
     usage = {r["esquisse"]: r for r in sketch_usage(d, dossiers)}
     if not dry_run and not sketches:
