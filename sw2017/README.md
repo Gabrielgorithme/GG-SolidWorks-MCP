@@ -48,6 +48,20 @@ Fonctions utilitaires préchargées ([sw_helpers.py](sw_helpers.py), aussi acces
 
 Voir le [README sw2025](../sw2025/README.md#variables-et-fonctions-dans-sw_run_script) pour le détail de chaque fonction. Le module est rechargé automatiquement quand `sw_helpers.py` change.
 
+## Éclatés : vue éclatée + nomenclature ERP (`eclate_lib.py`, `eclate_auto.py`)
+
+Chemin rapide « assemblage ouvert -> plan éclaté avec nomenclature aux codes ERP » pour des luminaires de type spot. Les deux modules sont chargés dans chaque `sw_run_script` (et rechargés s'ils changent) :
+
+- `eclate(csv=r"<dossier ou .csv>")` : enchaîne read, match, explode, view, drawing, bom, place, balloons, top, note, save à partir de l'export BOM de l'ERP ;
+- reprise : `eclate(start="<étape>", answers={...})`, `ec_redo(...)`, `ec_cell(...)` ;
+- briques de `eclate_lib` : `read_x3`, `asm_components`, `set_cfg_props`, `exclude`, `fix_sheet`, `new_bom`, `fill_bom`, `balloons`, `rename_drawing`… ; modules accessibles par `L` (eclate_lib) et `EA` (eclate_auto).
+
+Le rapport sépare « A REVOIR » (écrit en note sur le plan) et « ATTENTION » (pour l'utilisateur).
+
+**Configuration** : tout ce qui est propre à une entreprise (chemins des modèles et de l'export ERP, auteur du cartouche, noms de gamme, préfixes des codes article, références fournisseurs, familles d'optiques) est dans `eclate_config.py`, à côté de `server.py`. Ce fichier n'est pas versionné : copier [`eclate_config.example.py`](eclate_config.example.py) en `eclate_config.py` et le remplir. Sans lui, l'exemple est chargé et les chemins fictifs échouent.
+
+Pour une copie partagée des modules sur un autre dossier (lecteur réseau), le lister dans la variable d'environnement `SW_ECLATE_DIRS` (séparateur `;`) ; ce dossier doit contenir son propre `eclate_config.py`.
+
 ## Installation (Windows)
 
 Prérequis : SolidWorks installé, Python 3.12 (lanceur `py`), Claude Desktop.

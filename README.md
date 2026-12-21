@@ -25,6 +25,18 @@ Installation : voir le README du dossier choisi.
 
 L'état du dépôt avant la séparation est marqué par le tag `sw2017-v1`.
 
+## Skills Claude
+
+Le dossier [`skills/`](skills/) contient les skills qui apprennent à Claude à se servir de ces serveurs (un dossier par skill, avec son `SKILL.md`). Ils s'ajoutent comme skills dans Claude (dossier zippé ou import du `SKILL.md`).
+
+| Skill | Version | Usage |
+|---|---|---|
+| [`solidworks-eclate-nomenclature-erp`](skills/solidworks-eclate-nomenclature-erp/SKILL.md) | sw2017 | Mise en plan éclatée d'un luminaire : vue éclatée, nomenclature aux codes ERP, bulles (chemin rapide `eclate()`) |
+| [`solidworks-2017-plan-fabrication`](skills/solidworks-2017-plan-fabrication/SKILL.md) | sw2017 | Plan de fabrication d'une pièce pour un sous-traitant : vues, coupes, cotation |
+| [`solidworks-2025-mcp`](skills/solidworks-2025-mcp/SKILL.md) | sw2025 | Travailler dans SolidWorks 2025 : vérifications, pièges de l'API, contraintes, déplacement de fichiers |
+
+Les skills sont génériques : chemins, codes article et conventions d'entreprise sont dans `sw2017/eclate_config.py` (local, hors git).
+
 ## Sécurité
 
 `sw_run_script` exécute du code arbitraire avec les droits de ta session, comme une macro lancée à la main. Serveurs locaux (stdio) uniquement : ne pas les exposer sur un réseau.

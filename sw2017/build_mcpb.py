@@ -49,6 +49,9 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(manifest_path, "manifest.json")
     z.write(server, "server.py")
     z.write(os.path.join(here, "sw_helpers.py"), "sw_helpers.py")
+    for extra in ("eclate_lib.py", "eclate_auto.py", "eclate_config.py", "eclate_config.example.py"):   # bibliothèques éclatés, chargées par le serveur
+        if os.path.isfile(os.path.join(here, extra)):
+            z.write(os.path.join(here, extra), extra)
 
 print("Généré :", out)
 print("Installation : Claude Desktop > Paramètres > Extensions > Paramètres avancés >")
