@@ -8,7 +8,11 @@ description: "Working in SolidWorks 2025 through GG-SolidWorks-MCP (sw_ping, sw_
 Server: `GG-SolidWorks-MCP\sw2025\server.py` (pywin32, early binding on sldworks.tlb/swconst.tlb, one dedicated COM thread). Runs on the user's Windows PC. Tools are deferred: load them with ToolSearch `select:mcp__remote-devices__SolidWorks_2025__sw_ping,...__sw_run_script,...__sw_screenshot,...__sw_api_lookup,...__sw_tree,...__sw_job_result`.
 
 - `sw_tree`: one-call audit (components, fixed/flexible, constraint status, mates + entities + errors, What's Wrong, external refs). Use it first for any assembly review.
-- Long calls are backgrounded automatically: `sw_run_script`/`sw_tree` return a job id when slow; fetch with `sw_job_result(job_id, wait_s)` (`job_id=0` lists pending jobs). A result is returned only once.
+- Long calls are backgrounded automatically: `sw_run_script`/`sw_tree` return a job id when slow; fetch with ONE `sw_job_result(job_id, wait_s)`, don't poll (`job_id=0` lists pending jobs). A result is returned only once.
+
+## Results and errors
+- JSON `{ok, state, job_id, stdout, data, error, sw}`; script `result` returns as `data`; `path=` runs a file. **Read `error.hint`/`error.signature` before retrying.**
+- `SWMCP_READONLY=1` refuses saves, exports, edit helpers; `SWMCP_DENY_PATHS` blocks writes there.
 
 ## Before any work
 1. `get_device_info`: "SolidWorks 2025" must be `announced`.
@@ -21,18 +25,19 @@ Server: `GG-SolidWorks-MCP\sw2025\server.py` (pywin32, early binding on sldworks
 
 ## sw_run_script essentials
 - Globals: `swApp` (ISldWorks), `active_doc()`, `as_specific(doc)`, `cast(obj,"IFeature")`, `C` (swconst), `VARIANT`, `pythoncom`, `state` (dict), `json`, `time`.
-- Preloaded helpers (sw_helpers.py, use them instead of rewriting): `components(asm=None, top_only=False)`, `find_components(key)` (substring on Name2/path — the reliable one), `find_component(key)` (unreliable with full 'sub/comp-1' paths), `comp_doc(comp)`, `docs()`, `features(doc=None, sub=False)`, `mates(asm=None)` (**crashes on mate groups containing folders or InPlace mates** — walk the MateGroup yourself, recursing into `FtrFolder`, and skip subfeatures that don't cast to IMate2), `cylinders(comp)`, `coaxial(compA, compB)`, `world_point/world_vector(comp, v)`, `snapshot_positions()` + `compare_positions(before, after)` (list of dicts: composant, deplacement_m, rotation, disparu), `external_refs(doc)`, `whats_wrong(doc)`, `tree(doc)`, `save_dirty(dry_run=False)`, `enum_name(enum, value)`, `with timed("label"):`.
+- Toolbox first (cad_tools.py): `comp`/`comps`, `feature(doc, name)`, `dim`/`set_dim`, `mass`, `bodies`, `clearance(s)`, `interference`, `sweep` (always restores), `rotate_about`, `reload`, `rename`, `dialogs`/`quiet`, `report`, `save_verified`.
+- Preloaded helpers (sw_helpers.py, use them instead of rewriting): `components(asm=None, top_only=False)`, `find_components(key)` (substring on Name2/path — the reliable one), `find_component(key)` (unreliable with full 'sub/comp-1' paths), `comp_doc(comp)`, `docs()`, `features(doc=None, sub=False)`, `mates(asm=None)` (walks folders, lists InPlace mates), `cylinders(comp)`, `coaxial(compA, compB)`, `world_point/world_vector(comp, v)`, `snapshot_positions()` + `compare_positions(before, after)` (list of dicts: composant, deplacement_m, rotation, disparu), `external_refs(doc)`, `whats_wrong(doc)`, `tree(doc)`, `save_dirty(dry_run=False)`, `enum_name(enum, value)`, `with timed("label"):`.
 - The server wraps scripts in `swApp.CommandInProgress = True` (measured 32.8 → 6.6 ms per face query, COM round-trip 3.7 → 0.13 ms).
 - Python runs ON the Windows machine: `os`, `shutil`, `zipfile`, `json` work on his disk. Use this for file ops and to persist data.
 - `state` is lost if a call times out (the server restarts). Persist anything important to JSON in `%TEMP%`.
 - Hard limit ~140 s per call (device bridge). A timed-out call may still be running — ping before continuing; only re-run if read-only.
-- Always `cast()` objects returned as `object` before use (e.g. `cast(f.GetSpecificFeature2(),"IMate2")`).
+- Fixed-type returns come back typed (`ActiveDoc`, `FirstFeature`, `GetBodies2`...). Still `cast()` object-dependent ones (e.g. `cast(f.GetSpecificFeature2(),"IMate2")`).
 - Pure `out` params are dropped and returned in a tuple. **In/out ByRef params must still be passed**: `doc.Save3(1,0,0)` → `(ok, err, warn)`; `swApp.OpenDoc6(path, 2, 1, "", 0, 0)` → `(doc, err, warn)`. A "Type mismatch" error usually means a missing ByRef arg.
 - Arrays of COM objects: `VARIANT(pythoncom.VT_ARRAY|pythoncom.VT_DISPATCH, list)`; ints `VT_ARRAY|VT_I4`; doubles `VT_ARRAY|VT_R8`.
 - Check signatures with `sw_api_lookup` before guessing (e.g. ISketch has no GetSketchSegmentCount).
 
 ## Performance
-- ~6.6 ms per face query with CommandInProgress (was ~33–45 ms without). Still filter before scanning faces.
+- Still filter before scanning faces.
 - Never scan all faces of a big assembly in one call. Pre-filter components with `comp.GetBox(False,False)` (world AABB, metres) and only scan faces of candidates.
 - `comp.GetBodies3(0)` returns `(bodies, info)` → use `[0]`. Faces from these bodies are assembly-context entities usable in mates/selection.
 
@@ -89,7 +94,7 @@ Snapshot `Transform2.ArrayData[:12]` of all components to JSON before; compare a
   - `IDragOperator.DragAsUI` gave flipped, invalid poses.
   - A temporary coincident to a path point on top of the path mate is over-defined.
 - A flexible subassembly saved in a bad pose in one config: select it, `CompConfigProperties5(2, 0, True, True, "Default", False, False)` (rigid), rebuild, then the same call with 1 (flexible), rebuild.
-- `ReloadOrReplace` takes 3 args `(ReadOnly, path, Discard)` in this binding. It may open a "Rebuild this document?" dialog that blocks the call: click Rebuild with computer use, then fetch the job result.
+- Reload with `reload(doc, discard=True)`. It may open a "Rebuild this document?" dialog that blocks the call: click Rebuild with computer use, then fetch the job result.
 
 ### Modal dialogs that freeze a script (the script hangs, sw_screenshot errors, ping says "busy")
 - Adding a dimension (`AddDimension2`, `AddHorizontalDimension2`, `AddVerticalDimension2`) opens the **Modify** box and waits forever. Always wrap it: `swApp.SetUserPreferenceToggle(10, False)` (swInputDimValOnCreate) → add dims → set values with `dim.SetSystemValue3(v, 1, None)` → `swApp.SetUserPreferenceToggle(10, True)`.
@@ -116,8 +121,8 @@ Snapshot `Transform2.ArrayData[:12]` of all components to JSON before; compare a
 - Mirror Components copies that are not opposite-hand keep the orientation chosen when they were created. When the source part's frame changes, they can end up reversed (IgliCoating-2/-3). Fix: suppress them and add real instances mated like the source.
 
 ### Moving a mechanism without breaking it
-- To check a pose (e.g. the lever at full draw), set the subassembly transform directly: `arm.Transform2 = cast(mu.CreateTransform(VARIANT(VT_ARRAY|VT_R8, data16)),"IMathTransform")`, rotating about the pivot axis (row-vector convention: R' = R·Q, T' = (T−P)·Q + P). Run the interference checks, then restore the saved transform (save it to JSON first) and verify the difference is < 1e-12. Don't rebuild in between.
-- Interference with volumes: select the two components, then `m = cast(asm.InterferenceDetectionManager,"IInterferenceDetectionMgr")`; `m.TreatCoincidenceAsInterference = False`; `m.GetInterferences()` → `IInterference.Volume`, `.Components`, `.GetInterferenceBody()` (vertices in world coordinates); then `m.Done()`. `IBody2.Operations2` intersect on copied bodies returned error 2 (unusable).
+- To check a pose (e.g. the lever at full draw): `sweep(asm, ("transform", arm, pivot_mm, axis), angles_deg, measure)` sets `Transform2` about the pivot (row-vector: R' = R·Q, T' = (T−P)·Q + P), measures, restores and verifies. Don't rebuild in between.
+- Interference with volumes: `interference(asm, a, others)` (selection, `IInterferenceDetectionMgr.GetInterferences()`, `Done()`); raw `IInterference.GetInterferenceBody()` vertices are in world coordinates. `Done()` marks the assembly modified (don't save for that). **Crash risk (12-21)**: 3 SolidWorks crashes in ~11 interference runs (also `ToolsCheckInterference2`): save first, prefer `clearance()`. `IBody2.Operations2` intersect on copied bodies returned error 2 (unusable).
 
 ### Replace components (keep mates)
 Select the instances from the top assembly (`comp.Select4(append, None, False)`), then `asm.ReplaceComponents2(newPath, "Default", False, 0, True)` — replaces only the selected instances, re-attaches mates when topology matches (worked for 3x27 → 3x33 Dowel). It triggers a re-solve: under-defined mechanisms (Slider carriage on path mates, Arm) drift ~0.5–1 mm; report it.
@@ -143,5 +148,7 @@ Activate the subassembly (`swApp.ActivateDoc3("A. Slider.SLDASM", False, 0, 0)`;
 - Mirror-component instances whose seed is suppressed float silently.
 
 ### Save
-Prefer `save_dirty()`, except right after experimenting on a master part (see "Reverting in-memory damage"). Otherwise loop over `swApp.GetDocuments()` and `Save3(1,0,0)` the ones with `GetSaveFlag()`. If SolidWorks runs low on memory: save often and close part windows you're done with (`swApp.CloseDoc(title)` for visible docs other than the top assembly; this only closes the window).
+Prefer `save_verified(doc)` or `save_dirty()`, except right after experimenting on a master part (see "Reverting in-memory damage"). Otherwise loop over `swApp.GetDocuments()` and `Save3(1,0,0)` the ones with `GetSaveFlag()`. If SolidWorks runs low on memory: save often and close part windows you're done with (`swApp.CloseDoc(title)` for visible docs other than the top assembly; this only closes the window).
 
+## Improving the interface
+Calls are logged; `sw2025\tools\fluency_report.py` shows failures, retries, helper share. Turn top causes into a hint, a `cad_tools` helper (written twice = belongs there) or a line here, with a test.
