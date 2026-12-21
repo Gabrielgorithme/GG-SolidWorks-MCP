@@ -61,6 +61,7 @@ from win32com.client import gencache
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import sw_calllog  # noqa: E402
 import sw_guard  # noqa: E402
 import sw_helpers  # noqa: E402
 import sw_types  # noqa: E402
@@ -329,12 +330,24 @@ def _busy():
     return None
 
 
-def _start_job(label, fn, *args, first_line=None):
+_TOOL_OF = {"script": "sw_run_script", "sw_tree": "sw_tree", "ping": "sw_ping"}
+
+
+def _log_call(tool, env, elapsed_s, code=None, helper_names=(), waits=0):
+    """Journal des appels (sw_calllog) : jamais d'exception."""
+    try:
+        sw_calllog.record(tool, env, elapsed_s, code, sw_calllog.helpers_used(code, helper_names) if code else (),
+                          waits, sw_guard.readonly())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _start_job(label, fn, *args, first_line=None, code=None):
     out = io.StringIO()
     jid = next(_job_ids)
     fut = _executor.submit(_guard(fn), *args, out)
     _jobs[jid] = {"fut": fut, "out": out, "t0": time.monotonic(), "t_wall": time.time(), "label": label,
-                  "first_line": first_line}
+                  "first_line": first_line, "code": code, "waits": 0}
     fut.add_done_callback(lambda _f: _jobs_file())
     _jobs_file()
     return jid
@@ -357,8 +370,11 @@ def _finish(jid, job, r):
         if len(txt) > core.max_output_chars():
             out_file = core.spill(txt, f"job{jid}_data")
             data = {"truncated": True, "chars": len(txt), "file": out_file}
-    return core.envelope(r.get("ok", True), capped, r.get("error"), "done", jid,
-                         time.monotonic() - job["t0"], data, r.get("sw"), r.get("notes"), out_file, cut)
+    env = core.envelope(r.get("ok", True), capped, r.get("error"), "done", jid,
+                        time.monotonic() - job["t0"], data, r.get("sw"), r.get("notes"), out_file, cut)
+    _log_call(_TOOL_OF.get(job["label"], job["label"]), env, time.monotonic() - job["t0"], job.get("code"),
+              r.get("helper_names") or (), job.get("waits", 0))
+    return env
 
 
 async def _wait_job(jid, wait_s):
@@ -373,6 +389,7 @@ async def _wait_job(jid, wait_s):
             await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(fut)), timeout=max(0.0, wait_s))
         except (asyncio.TimeoutError, TimeoutError):
             elapsed = time.monotonic() - job["t0"]
+            job["waits"] = job.get("waits", 0) + 1
             b = _busy()
             state = "running" if fut.running() else "queued"
             note = (f"still running after {elapsed:.0f} s; SolidWorks keeps going. Call sw_job_result({jid}, "
@@ -384,8 +401,8 @@ async def _wait_job(jid, wait_s):
     return _finish(jid, job, fut.result())
 
 
-async def _submit(label, fn, *args, wait_s=None, first_line=None):
-    return await _wait_job(_start_job(label, fn, *args, first_line=first_line),
+async def _submit(label, fn, *args, wait_s=None, first_line=None, code=None):
+    return await _wait_job(_start_job(label, fn, *args, first_line=first_line, code=code),
                            DEFAULT_WAIT_S if wait_s is None else wait_s)
 
 
@@ -497,7 +514,7 @@ def _run_script(code, fast, autocast, filename, out):
     else:
         data = core.jsonable(data)
     return {"ok": err is None, "stdout": out.getvalue(), "error": err, "data": data,
-            "sw": _sw_state(h), "notes": notes or None}
+            "sw": _sw_state(h), "notes": notes or None, "helper_names": list(getattr(h, "__all__", ()))}
 
 
 def _tree(max_components, with_mates, with_refs, detail, out):
@@ -767,21 +784,23 @@ def _build_server():
     async def sw_run_script(code: str = "", path: str = "", fast: bool = True, wait_s: float = 0,
                             raw: bool = False, autocast: bool = True) -> CallToolResult:
         filename = "<sw_script>"
+
+        def _refuse(kind, message, hint):
+            env = core.envelope(False, error={"kind": kind, "message": message, "hint": hint})
+            _log_call("sw_run_script", env, 0, code or None)
+            return _result(env, raw)
         if path and code:
-            return _result(core.envelope(False, error={"kind": "bad_arguments", "message": "both code and path",
-                                                       "hint": "give code or path, not both"}), raw)
+            return _refuse("bad_arguments", "both code and path", "give code or path, not both")
         if path:
             try:
                 code, filename = core.read_script(path)
             except Exception as e:  # noqa: BLE001
-                return _result(core.envelope(False, error={"kind": "file_not_found", "message": str(e),
-                                                           "hint": "give an absolute path to a .py file"}), raw)
+                return _refuse("file_not_found", str(e), "give an absolute path to a .py file")
         if not code.strip():
-            return _result(core.envelope(False, error={"kind": "bad_arguments", "message": "empty script",
-                                                       "hint": "give code or path"}), raw)
+            return _refuse("bad_arguments", "empty script", "give code or path")
         first = next((ln.strip() for ln in code.splitlines() if ln.strip()), "")[:120]
         env = await _submit("script", _run_script, code, fast, autocast, filename,
-                            wait_s=_wait(wait_s), first_line=first)
+                            wait_s=_wait(wait_s), first_line=first, code=code)
         return _result(env, raw)
 
     @mcp.tool()
@@ -818,7 +837,14 @@ def _build_server():
         hh = int(height) if height else int(round(w * 0.625))
         fmt = "png" if str(format).lower() == "png" else "jpeg"
         loop = asyncio.get_running_loop()
-        data, _title = await loop.run_in_executor(_executor, _screenshot, w, hh, fmt, quality)
+        t0 = time.monotonic()
+        try:
+            data, _title = await loop.run_in_executor(_executor, _screenshot, w, hh, fmt, quality)
+        except Exception as e:  # noqa: BLE001
+            _log_call("sw_screenshot", core.envelope(False, error={"kind": "screenshot_failed", "type": type(e).__name__,
+                                                                    "message": str(e)}), time.monotonic() - t0)
+            raise
+        _log_call("sw_screenshot", {"ok": True, "sw": {"active_doc": _title}}, time.monotonic() - t0)
         return Image(data=data, format=fmt)
 
     @mcp.tool()
@@ -834,7 +860,10 @@ def _build_server():
         Les deux reviennent dans le tuple de retour en Python.
         Une erreur de sw_run_script joint déjà la signature de la méthode en cause (error.signature)."""
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(_lookup_executor, _safe(_api_lookup), interface, contains)
+        t0 = time.monotonic()
+        text = await loop.run_in_executor(_lookup_executor, _safe(_api_lookup), interface, contains)
+        _log_call("sw_api_lookup", {"ok": not str(text).startswith("ERREUR :")}, time.monotonic() - t0)
+        return text
 
     return mcp
 

@@ -52,7 +52,7 @@ out = os.path.join(here, "solidworks-2025.mcpb")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(manifest_path, "manifest.json")
     z.write(server, "server.py")
-    for mod in ("sw_helpers.py", "cad_tools.py", "swmcp_core.py", "sw_types.py", "sw_guard.py"):
+    for mod in ("sw_helpers.py", "cad_tools.py", "swmcp_core.py", "sw_types.py", "sw_guard.py", "sw_calllog.py"):
         z.write(os.path.join(here, mod), mod)
 
 print("Généré :", out)

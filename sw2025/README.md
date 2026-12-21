@@ -77,6 +77,10 @@ Pour des agents, régler le client et le serveur ensemble, par exemple `MCP_TOOL
 | `SWMCP_SCRATCH_DIR` | `%TEMP%\swmcp_scratch` | dossier par défaut de `copy_to_scratch` |
 | `SWMCP_READONLY` | 0 | `1` (ou l'option `--readonly`) : serveur en lecture seule, voir plus bas |
 | `SWMCP_DENY_PATHS` | vide | dossiers (séparés par `;`) où rien ne doit être écrit |
+| `SWMCP_CALL_LOG` | 1 | `0` coupe le journal des appels |
+| `SWMCP_LOG_DIR` | `<SWMCP_DATA_DIR>\logs` | dossier du journal (un fichier par jour) |
+| `SWMCP_LOG_MAX_MB` | 20 | taille maximale d'un fichier du journal avant rotation (5 gardés) |
+| `SWMCP_SESSION_TAG` | vide | étiquette recopiée dans chaque ligne (une par tâche CAO, posée par l'orchestrateur) |
 
 ## Lecture seule et dossiers interdits
 
@@ -184,6 +188,20 @@ Après une mise à jour majeure de SolidWorks (ex. 2025 → 2026), relancer `ins
 - **Noms localisés** : `SelectByID2` attend les noms affichés dans la langue de l'interface (« Plan de face » ou « Front Plane »).
 - **Cache gen_py** : les enveloppes sont dans `%LOCALAPPDATA%\Temp\gen_py`. En cas d'erreur étrange après une mise à jour, supprimer ce dossier puis relancer `server.py --prepare`.
 
+## Améliorer l'interface
+
+Le serveur écrit une ligne JSON par appel terminé ([sw_calllog.py](sw_calllog.py)) : outil, durée, `ok`, `error.kind`, indice joint ou non, fonctions utilitaires et membres d'API utilisés, empreinte et nombre de lignes du script, titre du document actif (jamais de chemin), mode lecture seule, nombre de retours « encore en cours ». Pour un échec seulement : la ligne fautive et le message, plafonnés, chemins réduits à leur dernier élément. Le texte des scripts n'est pas gardé.
+
+La boucle, à la fin de chaque série de travaux :
+
+1. Journal : rien à faire, le serveur l'écrit (`SWMCP_SESSION_TAG` par tâche si possible).
+2. Rapport : `python tools\fluency_report.py --since AAAA-MM-JJ` (texte en une minute, `--json` pour les chiffres).
+3. Choisir les premières causes : échecs sans indice précis (lignes les plus fréquentes), relances quasi identiques, membres d'API les plus utilisés hors fonctions utilitaires.
+4. Pour chacune, un indice dans `swmcp_core.classify`, une fonction dans `cad_tools.py` ou une ligne du skill, avec son test.
+5. Tests, puis push.
+
+Trois chiffres à suivre d'une série à l'autre : taux d'échec des scripts, appels par tâche CAO, part des scripts qui utilisent au moins une fonction utilitaire. Référence 2026-12-03 .. 12-21 (extraite des transcriptions, `--legacy`) : 10,8 % d'échecs, médiane de 60 appels par tâche CAO, 38 % des échecs suivis d'une relance quasi identique.
+
 ## Tests
 
 Sans SolidWorks (COM simulé), en quelques secondes, avec le Python de `.venv` :
@@ -192,7 +210,7 @@ Sans SolidWorks (COM simulé), en quelques secondes, avec le Python de `.venv` :
 .venv\Scripts\python -m unittest discover -s tests -p "test_*.py"
 ```
 
-`test_core` (classement des erreurs, sortie, filtre des fenêtres), `test_autocast` (table de typage, vérifiée contre la bibliothèque de types installée si elle est là), `test_guard` (lecture seule, dossiers interdits), `test_helpers_mock` (recherche de composants, remise en place de `sweep`, `interference`), `test_server_offline` (enveloppe, tâches de fond, plafond de sortie, script par chemin).
+`test_core` (classement des erreurs, sortie, filtre des fenêtres), `test_autocast` (table de typage, vérifiée contre la bibliothèque de types installée si elle est là), `test_guard` (lecture seule, dossiers interdits), `test_helpers_mock` (recherche de composants, remise en place de `sweep`, `interference`), `test_server_offline` (enveloppe, tâches de fond, plafond de sortie, script par chemin, journal), `test_calllog` (journal : rotation, interrupteur, jamais d'exception, pas de chemin ; rapport sur un journal synthétique).
 
 Avec SolidWorks et un document ouvert, sans rien modifier : `sw_run_script(path=r"...\sw2025\tests\stage2_readonly_check.py", wait_s=290)`, puis les appels décrits en tête de ce fichier.
 

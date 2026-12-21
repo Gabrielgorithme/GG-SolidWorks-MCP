@@ -75,6 +75,19 @@ class Offline(unittest.TestCase):
         self.assertEqual(env["error"]["line"], 2)
         self.assertIn("Tensioner-1", env["error"]["hint"])
 
+    def test_call_log_line(self):
+        self.call("sw_run_script", code="x = 1\ncomp('Tensionr-1')\n")
+        self.call("sw_ping")
+        logs = os.path.join(self.tmp.name, "logs")
+        rows = []
+        for f in os.listdir(logs):
+            with open(os.path.join(logs, f), encoding="utf-8") as fh:
+                rows += [json.loads(x) for x in fh]
+        script = [r for r in rows if r["tool"] == "sw_run_script"][0]
+        self.assertEqual((script["ok"], script["kind"], script["helpers"], script["lines"]),
+                         (False, "not_found", ["comp"], 2))
+        self.assertIn("sw_ping", [r["tool"] for r in rows])
+
     def test_raw_text(self):
         text, is_err = self.call("sw_run_script", code="print(1/0)", raw=True)
         self.assertTrue(is_err)
