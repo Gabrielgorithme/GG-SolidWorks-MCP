@@ -136,7 +136,7 @@ Boîte à outils pour agents ([cad_tools.py](cad_tools.py), préchargée aussi) 
 | `dim(doc, "D1@Esquisse1")` / `set_dim(doc, nom, value_mm=..., value_deg=...)` | `{value_mm ou value_deg, driven, read_only}` / change, reconstruit (`EditRebuild3` sous `quiet()`), annule si de nouvelles erreurs apparaissent ; n'enregistre pas |
 | `mass(x)` | `{mass_g, volume_mm3, area_mm2, com_mm, density_kg_m3, material, frame}` pour pièce, assemblage ou composant |
 | `bodies(x)` | les corps (`IBody2`), quelle que soit la forme du retour de l'API |
-| `interference(asm, a, autres)` | `{hits: [{a, b, volume_mm3}], checked, marked_dirty}` ; `Done()` et la désélection toujours faits. SolidWorks marque l'assemblage modifié à la fermeture de la détection (géométrie inchangée) : ne pas l'enregistrer pour cette raison |
+| `interference(asm, a, autres)` | `{hits: [{a, b, volume_mm3}], checked, marked_dirty}` ; `Done()` et la désélection toujours faits. SolidWorks marque l'assemblage modifié à la fermeture de la détection (géométrie inchangée) : ne pas l'enregistrer pour cette raison. Trois plantages de SolidWorks 2025 SP5 ont suivi des détections d'interférence (sur environ 11 essais, avec cette API ou `ToolsCheckInterference2`), cause non trouvée : enregistrer son travail avant, préférer `clearance()` pour un oui/non, l'appeler en dernier |
 | `clearance(asm, a, b)` / `clearances(asm, a)` | distance minimale `distance_mm` avec les points / triée vers les voisins |
 | `sweep(asm, driver, valeurs, mesures)` | balayage d'une cote ou d'une pose avec mesures à chaque pas ; remise en place garantie (`finally`) et vérifiée (`restored`) |
 | `rotate_about(t, point_m, axe, angle_rad)` | transformée de composant tournée autour d'un axe du monde |

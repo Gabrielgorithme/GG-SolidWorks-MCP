@@ -1507,7 +1507,11 @@ def interference(asm=None, a=None, others=None, coincident=False, sub_as_comp=Fa
     SolidWorks marks the assembly as modified when the detection closes (Done() after
     GetInterferences; measured on SolidWorks 2025 SP5): nothing in the geometry changes,
     but the title gets its '*' and save_dirty() would save it. marked_dirty says when this
-    call did that, and a warning is printed. [140 scripts, 23 lines each]"""
+    call did that, and a warning is printed.
+    Crash risk: on SolidWorks 2025 SP5, three crashes (shortly after the call, once the
+    script had ended) followed interference sessions in about 11 tries, with either API
+    (this manager or ToolsCheckInterference2); cause not found. Save work first, prefer
+    clearance() for a go/no-go, and run this last. [140 scripts, 23 lines each]"""
     H = _H()
     A, d = H._asm(asm)
     ca = comp(asm, a) if isinstance(a, str) else _cast(a, "IComponent2")
