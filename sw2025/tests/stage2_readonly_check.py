@@ -4,7 +4,9 @@
 # fewer checks):
 #     sw_run_script(path=r"<repo>\sw2025\tests\stage2_readonly_check.py", wait_s=290)
 # It changes nothing in the open documents: no save, no rebuild, no dimension change,
-# no pose change. It only clears the selection (interference needs one).
+# no pose change. It only clears the selection (interference needs one). Interference runs
+# last: closing the detection makes SolidWorks flag the assembly as modified (no geometry
+# change), so open the assembly read-only, or do not save it afterwards.
 # Optional edit checks run ONLY on scratch copies, when you set before the run:
 #     state["stage2_scratch_part"] = r"<a .SLDPRT to copy>"     (set_dim, rename, reload)
 #     state["stage2_scratch_dir"] = r"<scratch folder>"
@@ -115,19 +117,12 @@ if _kind == 2:
         r = clearance(_d, _a, _near[0])
         raw = _d.ClosestDistance(_a, _near[0])
         raw = raw[0] if isinstance(raw, tuple) else raw
-        return abs(r["distance_mm"] - raw * 1e3) < 1e-6, r
+        return abs(r["distance_mm"] - raw * 1e3) < 1e-3, r  # helper rounds to 4 decimals
     _check("clearance(a, b) equals raw ClosestDistance", _clr)
     _check("clearances(a, nearest 3) sorted", lambda: (
         (lambda rows: [x["distance_mm"] for x in rows if x["distance_mm"] is not None] ==
          sorted(x["distance_mm"] for x in rows if x["distance_mm"] is not None))(clearances(_d, _a, _near)),
         clearances(_d, _a, _near)))
-    _check("interference(a, nearest 3) runs, Done called, selection cleared", lambda: (
-        (lambda r: isinstance(r["hits"], list) and
-         cast(_d.SelectionManager, "ISelectionMgr").GetSelectedObjectCount2(-1) == 0)(interference(_d, _a, _near)),
-        interference(_d, _a, _near)))
-    _check("interference coincident=True finds at least as much", lambda: (
-        len(interference(_d, _a, _near, coincident=True)["hits"]) >= len(interference(_d, _a, _near)["hits"]), ""))
-
 # ---- dimensions (read only)
 def _first_dim():
     for f in features(_d, sub=True):
@@ -157,6 +152,16 @@ _check("tree() + summary", lambda: (bool(h.tree(_d)), list(h.tree(_d).keys())[:8
 # ---- nothing changed
 _check("active document still not dirtier than before", lambda: (bool(_d.GetSaveFlag()) == _dirty0,
                                                                  bool(_d.GetSaveFlag())))
+
+# ---- interference LAST: SolidWorks marks the assembly modified when the detection closes
+if _kind == 2:
+    def _intf():
+        r = interference(_d, _a, _near)
+        sel = cast(_d.SelectionManager, "ISelectionMgr").GetSelectedObjectCount2(-1)
+        return isinstance(r["hits"], list) and sel == 0 and r["marked_dirty"] == (not _dirty0 and bool(_d.GetSaveFlag())), r
+    _check("interference(a, nearest 3): runs, Done called, selection cleared, marked_dirty reported", _intf)
+    _check("interference coincident=True finds at least as much", lambda: (
+        len(interference(_d, _a, _near, coincident=True)["hits"]) >= len(interference(_d, _a, _near)["hits"]), ""))
 
 # ---- optional edit checks on a scratch copy only
 _src = state.get("stage2_scratch_part")

@@ -1503,13 +1503,20 @@ def interference(asm=None, a=None, others=None, coincident=False, sub_as_comp=Fa
     IInterferenceDetectionMgr with the selection, always calls Done() and clears the
     selection, even on error. coincident=True also reports touching faces (sanity
     check: a pin in its hole must show up).
-    Returns {checked: [names], hits: [{a, b, volume_mm3}] sorted by volume}.
-    [140 scripts, 23 lines each]"""
+    Returns {checked: [names], hits: [{a, b, volume_mm3}] sorted by volume, marked_dirty}.
+    SolidWorks marks the assembly as modified when the detection closes (Done() after
+    GetInterferences; measured on SolidWorks 2025 SP5): nothing in the geometry changes,
+    but the title gets its '*' and save_dirty() would save it. marked_dirty says when this
+    call did that, and a warning is printed. [140 scripts, 23 lines each]"""
     H = _H()
     A, d = H._asm(asm)
     ca = comp(asm, a) if isinstance(a, str) else _cast(a, "IComponent2")
     co = _neighbours(ca, asm, pad_mm) if others is None else _comp_list(others, asm)
     hits = []
+    try:
+        dirty0 = bool(d.GetSaveFlag())
+    except Exception:  # noqa: BLE001
+        dirty0 = None
     if co:
         d.ClearSelection2(True)
         mgr = None
@@ -1532,7 +1539,14 @@ def interference(asm=None, a=None, others=None, coincident=False, sub_as_comp=Fa
                 mgr.Done()
             d.ClearSelection2(True)
     hits.sort(key=lambda h: -h["volume_mm3"])
-    return {"a": ca.Name2, "checked": [c.Name2 for c in co], "hits": hits}
+    try:
+        marked = dirty0 is False and bool(d.GetSaveFlag())
+    except Exception:  # noqa: BLE001
+        marked = False
+    if marked:
+        print(f"warning: interference(): SolidWorks marked {d.GetTitle()} as modified (Done() of the detection); "
+              "geometry unchanged. Do not save it for this reason.")
+    return {"a": ca.Name2, "checked": [c.Name2 for c in co], "hits": hits, "marked_dirty": marked}
 
 
 def clearance(asm=None, a=None, b=None):

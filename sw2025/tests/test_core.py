@@ -260,5 +260,22 @@ class TreeAndPing(unittest.TestCase):
         self.assertEqual(core.ping_next(True, dialogs=[{"modal": False}])[0], "ok")
 
 
+
+class WrongArguments(unittest.TestCase):
+    def test_arg_count_gets_signature(self):
+        # seen live on SolidWorks 2025 SP5 (stage 2)
+        msg = "IModelDocExtension.GetWhatsWrongCount() takes 1 positional argument but 4 were given"
+        e = core.classify("TypeError", msg, "", "e = x\nprint(e.GetWhatsWrongCount(1, 2, 3))",
+                          signatures=lambda n: "int GetWhatsWrongCount()" if n == "GetWhatsWrongCount" else None)
+        self.assertEqual(e["kind"], "wrong_arguments")
+        self.assertEqual(e["signature"], "int GetWhatsWrongCount()")
+        e = core.classify("TypeError", "IModelDoc2.Save3() missing 1 required positional argument: 'Warnings'", "", "")
+        self.assertEqual(e["kind"], "wrong_arguments")
+        self.assertIn("sw_api_lookup('IModelDoc2', 'Save3')", e["hint"])
+
+    def test_plain_python_typeerror_untouched(self):
+        e = core.classify("TypeError", "f() takes 1 positional argument but 2 were given", "", "")
+        self.assertNotEqual(e["kind"], "wrong_arguments")
+
 if __name__ == "__main__":
     unittest.main()

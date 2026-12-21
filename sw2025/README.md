@@ -32,7 +32,7 @@ Même principe que [sw2017](../sw2017/README.md) : Claude écrit lui-même les a
 - `ok` : le nom du champ est stable (des clients s'y fient).
 - `state` : `done`, `running` (encore en cours après `wait_s`, appeler `sw_job_result(job_id)`), `queued`, `unknown_job`.
 - `data` : la variable `result` du script, si elle est sérialisable en JSON (flottants arrondis à 6 décimales). Les clés des fonctions utilitaires disent leur unité (`_mm`, `_mm3`, `_g`, `_deg`).
-- `error.kind` : `wrong_api_name`, `type_mismatch` (avec `signature`, la signature installée des méthodes de la ligne), `cast_failed`, `none_result`, `tuple_result`, `late_bound`, `member_not_found`, `not_found` (avec les noms proches), `dialog_open`, `sw_gone`, `read_only`, `read_only_server`, `denied_path`, `module_missing`, `name_error`, `syntax_error`, `script_error`... ; `hint` dit quoi faire ensuite.
+- `error.kind` : `wrong_api_name`, `type_mismatch` (avec `signature`, la signature installée des méthodes de la ligne), `cast_failed`, `none_result`, `tuple_result`, `late_bound`, `member_not_found`, `not_found` (avec les noms proches), `wrong_arguments`, `dialog_open`, `sw_gone`, `read_only`, `read_only_server`, `denied_path`, `module_missing`, `name_error`, `syntax_error`, `script_error`... ; `hint` dit quoi faire ensuite.
 - Sortie plafonnée à `SWMCP_MAX_OUTPUT` caractères (début + fin gardés) ; la sortie complète est écrite dans le fichier `output_file`, `truncated: true`.
 - `raw=True` rend l'ancien texte (`--- ERREUR ---` + trace).
 
@@ -136,7 +136,7 @@ Boîte à outils pour agents ([cad_tools.py](cad_tools.py), préchargée aussi) 
 | `dim(doc, "D1@Esquisse1")` / `set_dim(doc, nom, value_mm=..., value_deg=...)` | `{value_mm ou value_deg, driven, read_only}` / change, reconstruit (`EditRebuild3` sous `quiet()`), annule si de nouvelles erreurs apparaissent ; n'enregistre pas |
 | `mass(x)` | `{mass_g, volume_mm3, area_mm2, com_mm, density_kg_m3, material, frame}` pour pièce, assemblage ou composant |
 | `bodies(x)` | les corps (`IBody2`), quelle que soit la forme du retour de l'API |
-| `interference(asm, a, autres)` | `{hits: [{a, b, volume_mm3}], checked}` ; `Done()` et la désélection toujours faits |
+| `interference(asm, a, autres)` | `{hits: [{a, b, volume_mm3}], checked, marked_dirty}` ; `Done()` et la désélection toujours faits. SolidWorks marque l'assemblage modifié à la fermeture de la détection (géométrie inchangée) : ne pas l'enregistrer pour cette raison |
 | `clearance(asm, a, b)` / `clearances(asm, a)` | distance minimale `distance_mm` avec les points / triée vers les voisins |
 | `sweep(asm, driver, valeurs, mesures)` | balayage d'une cote ou d'une pose avec mesures à chaque pas ; remise en place garantie (`finally`) et vérifiée (`restored`) |
 | `rotate_about(t, point_m, axe, angle_rad)` | transformée de composant tournée autour d'un axe du monde |

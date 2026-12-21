@@ -341,6 +341,16 @@ def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
             hint += " Signature attached."
         err.update(kind="type_mismatch", hint=hint, signature=sig)
         return err
+    # 7b. wrong argument count on a generated wrapper method (early binding checks it in Python)
+    m = re.search(r"\b(I[A-Z]\w*)\.(\w+)\(\) (?:takes|missing) ", msg)
+    if exc_type == "TypeError" and m:
+        sig = sig_for([m.group(2)])
+        err.update(kind="wrong_arguments", signature=sig,
+                   hint=f"{m.group(1)}.{m.group(2)} got the wrong number of arguments. 'out' params are not "
+                        "passed (they come back in a tuple); 'inout' params are passed."
+                        + (" Signature attached." if sig else
+                           f" sw_api_lookup('{m.group(1)}', '{m.group(2)}') gives the signature."))
+        return err
     if "read-only property" in low:
         err.update(kind="read_only", hint="That property is read-only: look for a Set... method "
                    "(sw_api_lookup(interface, 'Set')).")

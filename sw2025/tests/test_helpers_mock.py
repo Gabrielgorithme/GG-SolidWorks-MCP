@@ -38,6 +38,13 @@ class Doc:
     def __init__(self):
         self.cleared = 0
         self.dist = {}
+        self.dirty = False
+
+    def GetSaveFlag(self):
+        return self.dirty
+
+    def GetTitle(self):
+        return "Asm"
 
     def ClearSelection2(self, all_):
         self.cleared += 1
@@ -53,9 +60,10 @@ class Doc:
 
 
 class Mgr:
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, doc=None):
         self.done = False
         self.fail = fail
+        self.doc = doc
 
     def GetInterferences(self):
         if self.fail:
@@ -65,6 +73,8 @@ class Mgr:
 
     def Done(self):
         self.done = True
+        if self.doc is not None:
+            self.doc.dirty = True  # what SolidWorks 2025 does after GetInterferences
 
 
 def make_H(comps, doc, mgr=None):
@@ -124,6 +134,7 @@ class Helpers(unittest.TestCase):
         r = ct.interference(None, "Tensioner-1", ["Cam-1"])
         self.assertEqual(r["hits"], [{"a": "A-1", "b": "B-1", "volume_mm3": 2.0}])
         self.assertTrue(self.mgr.done)
+        self.assertFalse(r["marked_dirty"])
         bad = Mgr(fail=True)
         sys.modules["sw_helpers"] = make_H(self.comps, self.doc, bad)
         n = self.doc.cleared
@@ -131,6 +142,20 @@ class Helpers(unittest.TestCase):
             ct.interference(None, "Tensioner-1", ["Cam-1"])
         self.assertTrue(bad.done)
         self.assertEqual(self.doc.cleared, n + 2)
+
+    def test_interference_reports_dirty_flag(self):
+        mgr = Mgr(doc=self.doc)
+        sys.modules["sw_helpers"] = make_H(self.comps, self.doc, mgr)
+        printed = []
+        ct.print = printed.append
+        try:
+            r = ct.interference(None, "Tensioner-1", ["Cam-1"])
+        finally:
+            del ct.print
+        self.assertTrue(r["marked_dirty"])
+        self.assertIn("marked Asm as modified", printed[0])
+        r = ct.interference(None, "Tensioner-1", ["Cam-1"])  # already dirty: not this call's doing
+        self.assertFalse(r["marked_dirty"])
 
     def test_interference_neighbours_by_box(self):
         r = ct.interference(None, "Tensioner-1", None)
