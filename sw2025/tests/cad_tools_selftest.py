@@ -1,17 +1,21 @@
-# Self-test of cad_tools.py on COPIES. Run inside sw_run_script:
-#   exec(open(r"C:\Users\gabri\Documents\GitHub\GG-SolidWorks-MCP\sw2025\tests\cad_tools_selftest.py",
-#             encoding="utf8").read())
-# Sources (read-only copies of PX2 parts, never the live files) in SRC; each run copies
-# them to a fresh DST folder, opens one or two at a time and closes them. Prints one
-# PASS/FAIL line per check and a summary; results also in DST\selftest_result.json.
-# The expected numbers are the PX2 parts as of 2026-12-03 (CAD-TOOLS).
+# Self-test of cad_tools.py on COPIES. Run inside sw_run_script, by path:
+#   sw_run_script(path=r"<repo>\sw2025\tests\cad_tools_selftest.py", wait_s=290)
+# Sources: read-only copies of real parts (never the live files) in the folder given by
+# state["selftest_src"] or the server's SWMCP_SELFTEST_SRC; each run copies them to a
+# fresh folder under state["selftest_dst"] / SWMCP_SELFTEST_DST (default: the source's
+# parent \selftest), opens one or two at a time and closes them. Prints one PASS/FAIL
+# line per check and a summary; results also in DST\selftest_result.json.
+# The expected numbers are those of the original project's parts as of 2026-12-03.
 import json as _j
 import os as _o
 import time as _t
 import traceback as _tb
 
-SRC = r"C:\PX2work\cad_scratch\src"
-DST = r"C:\PX2work\cad_scratch\selftest\run_" + _t.strftime("%Y%m%d_%H%M%S")
+SRC = state.get("selftest_src") or _o.environ.get("SWMCP_SELFTEST_SRC")
+if not SRC:
+    raise RuntimeError("set state['selftest_src'] (folder of scr_*.SLDPRT source copies) first")
+DST = _o.path.join(state.get("selftest_dst") or _o.environ.get("SWMCP_SELFTEST_DST")
+                   or _o.path.join(_o.path.dirname(SRC), "selftest"), "run_" + _t.strftime("%Y%m%d_%H%M%S"))
 _o.makedirs(DST, exist_ok=True)
 R = []
 

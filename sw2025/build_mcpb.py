@@ -25,7 +25,7 @@ manifest = {
     "manifest_version": "0.3",
     "name": "solidworks-2025",
     "display_name": "SolidWorks 2025",
-    "version": "2.1.0",
+    "version": "3.0.0",
     "description": "Pilotage de SolidWorks 2025+ via l'API COM en liaison anticipée "
                    "(script Python, ping, capture, recherche dans l'API).",
     "author": {"name": "Gabrielgorithme"},
@@ -52,7 +52,8 @@ out = os.path.join(here, "solidworks-2025.mcpb")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(manifest_path, "manifest.json")
     z.write(server, "server.py")
-    z.write(os.path.join(here, "sw_helpers.py"), "sw_helpers.py")
+    for mod in ("sw_helpers.py", "cad_tools.py", "swmcp_core.py", "sw_types.py", "sw_guard.py"):
+        z.write(os.path.join(here, mod), mod)
 
 print("Généré :", out)
 print("Installation : Claude Desktop > Paramètres > Extensions > Paramètres avancés >")

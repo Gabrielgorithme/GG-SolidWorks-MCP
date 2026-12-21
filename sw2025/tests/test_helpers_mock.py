@@ -1,0 +1,217 @@
+"""Toolbox helpers (cad_tools.py) with COM mocked: lookups, restore guarantees, math,
+dialog filtering, write guard. Needs pywin32 (imported by cad_tools); no SolidWorks."""
+import math
+import os
+import sys
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+try:
+    import cad_tools as ct  # noqa: E402
+    HAVE = True
+except ImportError:
+    HAVE = False
+
+
+class Comp:
+    def __init__(self, name, box=(0, 0, 0, 1, 1, 1), supp=2, children=()):
+        self.Name2, self.box, self.supp, self.children = name, box, supp, children
+        self.selected = False
+        self.t = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+
+    def GetBox(self, a, b):
+        return self.box
+
+    def GetSuppression2(self):
+        return self.supp
+
+    def GetChildren(self):
+        return self.children
+
+    def Select4(self, append, data, popup):
+        self.selected = True
+        return True
+
+
+class Doc:
+    def __init__(self):
+        self.cleared = 0
+        self.dist = {}
+
+    def ClearSelection2(self, all_):
+        self.cleared += 1
+
+    def GetType(self):
+        return 2
+
+    def EditRebuild3(self):
+        return True
+
+    def ClosestDistance(self, a, b):
+        return (self.dist.get((a.Name2, b.Name2), 0.005), (0.0, 0.0, 0.0), (0.005, 0.0, 0.0))
+
+
+class Mgr:
+    def __init__(self, fail=False):
+        self.done = False
+        self.fail = fail
+
+    def GetInterferences(self):
+        if self.fail:
+            raise RuntimeError("COM boom")
+        it = types.SimpleNamespace(Components=(Comp("A-1"), Comp("B-1")), Volume=2e-9)
+        return (it,)
+
+    def Done(self):
+        self.done = True
+
+
+def make_H(comps, doc, mgr=None):
+    H = types.ModuleType("sw_helpers")
+    H.cast = lambda o, n: o
+    H.C = types.SimpleNamespace(swSolidBody=0, swAllBodies=-1)
+    H.components = lambda asm=None, top_only=False: list(comps)
+    asm = types.SimpleNamespace(InterferenceDetectionManager=mgr)
+    H._asm = lambda a=None: (asm, doc)
+    H._doc = lambda d=None: doc
+    H.whats_wrong = lambda d=None: []
+    H.features = lambda d=None, sub=False: []
+    H.enum_name = lambda e, v: v
+    H.swApp = types.SimpleNamespace(GetUserPreferenceToggle=lambda k: True,
+                                    SetUserPreferenceToggle=lambda k, v: None)
+    H.C.swShowErrorsEveryRebuild, H.C.swInputDimValOnCreate = 77, 10
+    return H
+
+
+@unittest.skipUnless(HAVE, "pywin32 not installed")
+class Helpers(unittest.TestCase):
+    def setUp(self):
+        self.old = sys.modules.get("sw_helpers")
+        self.comps = [Comp("Tensioner-1"), Comp("A. Slider-1/FrontLock-1"), Comp("A. Slider-1/FrontLock-2"),
+                      Comp("A. Arm-1/PlateArm-1", box=(5, 5, 5, 6, 6, 6)), Comp("Cam-1")]
+        self.doc = Doc()
+        self.mgr = Mgr()
+        sys.modules["sw_helpers"] = make_H(self.comps, self.doc, self.mgr)
+        self.saved = {n: getattr(ct, n) for n in ("_log", "_transform", "_set_transform")}
+        ct._log = lambda *a, **k: None  # no log file from tests
+
+    def tearDown(self):
+        for n, v in self.saved.items():
+            setattr(ct, n, v)
+        if self.old is None:
+            sys.modules.pop("sw_helpers", None)
+        else:
+            sys.modules["sw_helpers"] = self.old
+
+    def test_comp_matching(self):
+        self.assertEqual(ct.comp("Tensioner-1").Name2, "Tensioner-1")
+        self.assertEqual(ct.comp("tensioner-1").Name2, "Tensioner-1")
+        self.assertEqual(ct.comp("PlateArm-1").Name2, "A. Arm-1/PlateArm-1")
+        self.assertEqual(ct.comp("Cam").Name2, "Cam-1")  # unique instance
+        self.assertEqual(ct.comp(None, "A. Slider-1/FrontLock-2").Name2, "A. Slider-1/FrontLock-2")
+        with self.assertRaises(LookupError) as cm:
+            ct.comp("FrontLock")
+        self.assertIn("ambiguous", str(cm.exception))
+        with self.assertRaises(LookupError) as cm:
+            ct.comp("Tensionr-1")
+        self.assertIn("Tensioner-1", str(cm.exception))
+
+    def test_comps_pattern(self):
+        self.assertEqual(len(ct.comps(None, r"frontlock")), 2)
+
+    def test_interference_done_and_cleared_even_on_error(self):
+        r = ct.interference(None, "Tensioner-1", ["Cam-1"])
+        self.assertEqual(r["hits"], [{"a": "A-1", "b": "B-1", "volume_mm3": 2.0}])
+        self.assertTrue(self.mgr.done)
+        bad = Mgr(fail=True)
+        sys.modules["sw_helpers"] = make_H(self.comps, self.doc, bad)
+        n = self.doc.cleared
+        with self.assertRaises(RuntimeError):
+            ct.interference(None, "Tensioner-1", ["Cam-1"])
+        self.assertTrue(bad.done)
+        self.assertEqual(self.doc.cleared, n + 2)
+
+    def test_interference_neighbours_by_box(self):
+        r = ct.interference(None, "Tensioner-1", None)
+        self.assertNotIn("A. Arm-1/PlateArm-1", r["checked"])  # far away box
+        self.assertIn("Cam-1", r["checked"])
+
+    def test_clearance(self):
+        self.doc.dist[("Tensioner-1", "Cam-1")] = 0.0021
+        r = ct.clearance(None, "Tensioner-1", "Cam-1")
+        self.assertEqual(r["distance_mm"], 2.1)
+        self.assertFalse(r["interferes"])
+        rows = ct.clearances(None, "Tensioner-1", ["Cam-1", "PlateArm-1"])
+        self.assertEqual(rows[0]["b"], "Cam-1")
+
+    def test_rotate_about_quarter_turn(self):
+        t0 = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0.01, 0, 0, 1, 0, 0, 0]
+        t = ct.rotate_about(t0, (0, 0, 0), (0, 0, 1), math.radians(90))
+        # row-vector convention: the point (0.01, 0, 0) of the component goes to (0, 0.01, 0)
+        x = [sum(p * t[3 * i + j] for i, p in enumerate((0, 0, 0))) + t[9 + j] for j in range(3)]
+        self.assertAlmostEqual(x[0], 0.0, places=12)
+        self.assertAlmostEqual(x[1], 0.01, places=12)
+        R = [t[0:3], t[3:6], t[6:9]]
+        xr = [sum((1, 0, 0)[i] * R[i][j] for i in range(3)) for j in range(3)]
+        self.assertAlmostEqual(xr[1], 1.0, places=12)  # x axis maps to y
+
+    def test_sweep_restores_after_an_error(self):
+        c = self.comps[0]
+        ct._transform = lambda comp: list(comp.t)
+
+        def set_t(comp, data):
+            comp.t = list(data)
+        ct._set_transform = set_t
+        calls = []
+
+        def boom():
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("measure failed")
+            return 1.0
+        with self.assertRaises(RuntimeError):
+            ct.sweep(None, ("translate", "Tensioner-1", (1, 0, 0)), [1, 2, 3], [boom])
+        self.assertEqual(c.t[9], 0)  # put back
+
+    def test_sweep_rows_and_min(self):
+        c = self.comps[0]
+        ct._transform = lambda comp: list(comp.t)
+        ct._set_transform = lambda comp, data: setattr(comp, "t", list(data))
+
+        def gap():
+            return round(5 - c.t[9] * 1e3, 6)
+        r = ct.sweep(None, ("translate", "Tensioner-1", (1, 0, 0)), [0, 1, 2], [gap])
+        self.assertTrue(r["restored"])
+        self.assertEqual(r["min"]["gap"], [2, 3.0])
+        self.assertEqual(c.t[9], 0)
+
+    def test_dialog_tuple_compat(self):
+        d = ct.Dialog(5, "#32770", "Modify", True)
+        h, k, t = d
+        self.assertEqual((h, k, t, d.modal), (5, "#32770", "Modify", True))
+        self.assertEqual(list(d), [5, "#32770", "Modify"])
+
+    def test_readonly_refuses_model_writers(self):
+        os.environ["SWMCP_READONLY"] = "1"
+        try:
+            with self.assertRaises(PermissionError):
+                ct.set_dim(None, "D1@Sketch1", value_mm=3)
+            with self.assertRaises(PermissionError):
+                ct.export_step(object(), "x.step")
+        finally:
+            del os.environ["SWMCP_READONLY"]
+
+    def test_report_is_compact_json(self):
+        printed = []
+        ct.print = printed.append
+        try:
+            s = ct.report({"gap_mm": 1.23456789, "ok": True})
+        finally:
+            del ct.print
+        self.assertEqual(s, '{"gap_mm":1.234568,"ok":true}')
+        self.assertEqual(printed, [s])
+
+
+if __name__ == "__main__":
+    unittest.main()
