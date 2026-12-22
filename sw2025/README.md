@@ -44,7 +44,7 @@ Les membres que l'API déclare `object` mais qui rendent toujours la même inter
 
 ## Vitesse : mode fast
 
-Par défaut, chaque script tourne avec `swApp.CommandInProgress = True` et le rafraîchissement graphique de la vue active coupé (`IModelView.EnableGraphicsUpdate = False`). SolidWorks ne redessine plus l'interface ni l'arbre après chaque appel. Les deux réglages sont rétablis dans un `finally`, même si le script plante.
+Par défaut, chaque script tourne avec `swApp.CommandInProgress = True` et sans redessin : vues (`IModelView.EnableGraphicsUpdate = False`) et arbre de création (`IFeatureManager.EnableFeatureTree` et `EnableFeatureTreeWindow = False`) de tous les documents affichés, y compris ceux que le script ouvre, active ou recharge ([sw_nodraw.py](sw_nodraw.py)). Tout est rétabli dans un `finally`, même si le script plante ; si un rétablissement échoue, `notes` le dit et le script suivant réessaie. Limites : l'aide de l'API ne garantit `EnableGraphicsUpdate` que pour les sélections, et la première image d'une fenêtre que `OpenDoc6` vient d'ouvrir est quand même dessinée.
 
 Mesure sur SolidWorks 2025 SP5, avec un balayage des faces d'un assemblage (`GetArea` + `IsCylinder` par face) :
 
@@ -53,7 +53,7 @@ Mesure sur SolidWorks 2025 SP5, avec un balayage des faces d'un assemblage (`Get
 | `fast=False` | 74 ms |
 | `fast=True` (défaut) | 4,1 ms (environ 18x plus rapide) |
 
-Passer `fast=False` si le script doit voir l'écran se mettre à jour, par exemple pour un `SaveBMP` dans le script.
+Passer `fast=False` si le script doit voir l'écran ou l'arbre se mettre à jour. Un `SaveBMP` dans le script fonctionne dans les deux modes (la vue est redessinée pour l'image, puis coupée de nouveau). `tests/nodraw_live_check.py` vérifie le tout sur une copie d'une pièce.
 
 ## Tâches de fond
 
@@ -74,6 +74,7 @@ Pour des agents, régler le client et le serveur ensemble, par exemple `MCP_TOOL
 | `SWMCP_MAX_OUTPUT` | 20000 | plafond de la sortie rendue (caractères) |
 | `SWMCP_DATA_DIR` | `%LOCALAPPDATA%\GG-SolidWorks-MCP` | `jobs.json`, sorties complètes, journal des fonctions |
 | `SWMCP_AUTOCAST` | 1 | `0` coupe le typage automatique |
+| `SWMCP_FREEZE_TREE` | 1 | `0` laisse l'arbre de création se redessiner pendant les scripts |
 | `SWMCP_SCRATCH_DIR` | `%TEMP%\swmcp_scratch` | dossier par défaut de `copy_to_scratch` |
 | `SWMCP_READONLY` | 0 | `1` (ou l'option `--readonly`) : serveur en lecture seule, voir plus bas |
 | `SWMCP_DENY_PATHS` | vide | dossiers (séparés par `;`) où rien ne doit être écrit |
@@ -210,7 +211,7 @@ Sans SolidWorks (COM simulé), en quelques secondes, avec le Python de `.venv` :
 .venv\Scripts\python -m unittest discover -s tests -p "test_*.py"
 ```
 
-`test_core` (classement des erreurs, sortie, filtre des fenêtres), `test_autocast` (table de typage, vérifiée contre la bibliothèque de types installée si elle est là), `test_guard` (lecture seule, dossiers interdits), `test_helpers_mock` (recherche de composants, remise en place de `sweep`, `interference`), `test_server_offline` (enveloppe, tâches de fond, plafond de sortie, script par chemin, journal), `test_calllog` (journal : rotation, interrupteur, jamais d'exception, pas de chemin ; rapport sur un journal synthétique).
+`test_core` (classement des erreurs, sortie, filtre des fenêtres), `test_autocast` (table de typage, vérifiée contre la bibliothèque de types installée si elle est là), `test_guard` (lecture seule, dossiers interdits), `test_nodraw` (redessin coupé puis rétabli, même après une erreur), `test_helpers_mock` (recherche de composants, remise en place de `sweep`, `interference`), `test_server_offline` (enveloppe, tâches de fond, plafond de sortie, script par chemin, journal), `test_calllog` (journal : rotation, interrupteur, jamais d'exception, pas de chemin ; rapport sur un journal synthétique).
 
 Avec SolidWorks et un document ouvert, sans rien modifier : `sw_run_script(path=r"...\sw2025\tests\stage2_readonly_check.py", wait_s=290)`, puis les appels décrits en tête de ce fichier.
 

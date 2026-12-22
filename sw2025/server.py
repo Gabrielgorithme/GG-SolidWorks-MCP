@@ -24,8 +24,9 @@ un conseil (hint) et, pour une erreur d'argument ou de nom, la signature tirée 
 bibliothèque de types (swmcp_core.classify). Les retours `object` à type fixe sont
 typés automatiquement (sw_types.AUTO_CAST). Sortie plafonnée, le reste dans un fichier.
 
-Vitesse : chaque script tourne avec swApp.CommandInProgress = True et le
-rafraîchissement graphique de la vue active coupé (mode fast, par défaut).
+Vitesse : chaque script tourne avec swApp.CommandInProgress = True, sans redessin des
+vues ni de l'arbre de création, y compris pour les documents ouverts ou activés par le
+script (mode fast, par défaut ; sw_nodraw.py).
 SolidWorks ne redessine plus l'interface après chaque appel : ~10x plus rapide
 hors processus. Tout est rétabli dans un finally, même si le script plante.
 
@@ -64,6 +65,7 @@ if HERE not in sys.path:
 import sw_calllog  # noqa: E402
 import sw_guard  # noqa: E402
 import sw_helpers  # noqa: E402
+import sw_nodraw  # noqa: E402
 import sw_types  # noqa: E402
 import swmcp_core as core  # noqa: E402
 
@@ -141,6 +143,7 @@ def _load_typelibs(major=None):
     _state["mod"] = mod
     sw_types.install(mod, _cast)  # retours `object` à type fixe : rendus déjà typés
     sw_guard.install(mod)  # enregistrements / exports : refusés en lecture seule ou sous SWMCP_DENY_PATHS
+    sw_nodraw.install(mod)  # documents ouverts / activés / fermés par un script : pas de redessin
     return mod
 
 
@@ -242,33 +245,25 @@ def _helpers(sw):
 
 # ---------------------------------------------------------------- mode rapide
 def _fast_on(sw):
-    """CommandInProgress + vue active figée. Renvoie la fonction qui rétablit tout."""
+    """CommandInProgress, et plus aucun redessin (vues, arbre) pour tous les documents, même ceux
+    que le script ouvre (sw_nodraw). Renvoie la fonction qui rétablit tout ; elle rend la liste
+    des erreurs de rétablissement."""
     sw.CommandInProgress = True
-    view = doc = None
-    try:
-        doc = _active_doc()
-        if doc is not None:
-            view = _cast(doc.ActiveView, "IModelView")
-            if view is not None:
-                view.EnableGraphicsUpdate = False
-    except Exception:
-        view = None
+    thaw = sw_nodraw.begin(sw, _cast)
 
     def restore():
-        if view is not None:
-            try:
-                view.EnableGraphicsUpdate = True
-            except Exception:
-                pass
+        errs = thaw()
         try:
             sw.CommandInProgress = False
         except Exception:
             pass
-        if doc is not None:
-            try:
+        try:
+            doc = _active_doc()  # le document actif de départ a pu être fermé par le script
+            if doc is not None:
                 doc.GraphicsRedraw2()
-            except Exception:
-                pass
+        except Exception:
+            pass
+        return errs
     return restore
 
 
@@ -505,8 +500,9 @@ def _run_script(code, fast, autocast, filename, out):
                             signatures=_member_signatures, members=_members)
         err["traceback"] = core.short_traceback(tb, filename)
     finally:
-        if restore:
-            restore()
+        errs = restore() if restore else None
+        if errs:
+            notes.append("drawing not fully switched back on (the next script tries again): " + "; ".join(errs[:3]))
         sw_types.set_enabled(old_ac)
     data = ns.get("result")
     if not isinstance(data, (dict, list, tuple, str, int, float, bool)):
@@ -537,6 +533,7 @@ def _screenshot(width: int, height: int, fmt: str = "jpeg", quality: int = 75):
     doc = _active_doc()
     if doc is None:
         raise RuntimeError("Aucun document actif.")
+    sw_nodraw.thaw_doc(doc, _cast)
     tmp = os.path.join(tempfile.gettempdir(), "swmcp2025_capture.bmp")
     if os.path.exists(tmp):
         os.remove(tmp)
@@ -745,7 +742,8 @@ Auto-cast: members with a fixed `object` return type (FirstFeature, Extension-li
 GetComponents, GetBodies2, GetFaces, ...) come back typed; cast() by hand still works.
 Methods need parentheses: doc.GetTitle(). ByRef: `out` params are not passed, `inout` are (e.g. 0);
 both come back in a tuple: ok, err, warn = doc.Save3(1, 0, 0). API units: m, rad.
-fast=True (default): CommandInProgress + frozen view (~10x faster), restored at the end.
+fast=True (default): CommandInProgress + no redraw of views and feature trees, also for documents the
+script opens or activates (~10x faster), restored at the end. SaveBMP still works.
 wait_s: after that the call returns state "running" + job_id; the script goes on; sw_job_result(job_id)
 collects it. Default from SWMCP_DEFAULT_WAIT_S (50 s; 290 suits Claude Code). Scripts run one at a time.
 Avoid anything that opens a modal dialog. raw=True returns the old plain-text form."""
