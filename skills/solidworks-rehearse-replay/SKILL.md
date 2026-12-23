@@ -41,7 +41,7 @@ def edit(root):                             # the folder is the only thing that 
 - **Pass the document to every helper.** `set_dim(d, ...)`, not the active document: what is active differs between PCs. If a sketch command needs it active, call `activate(d)` first.
 - **No absolute path, `..`, home folder, `state[...]`, file access or save** in the script. Build every path from `root`.
 - **Set values, don't add to them** (`value_mm=2.5`, not "current + 0.5"): a second run then changes nothing instead of doubling the edit.
-- Edit the original sketch or feature instead of stacking a new one on top.
+- Edit the original sketch or feature instead of stacking a new one on top (`sketch_edit`); new sketches with `sketch_from_intent`. In the rehearsal, run `sketch_quality`, `edit_test` and `patch_audit` (`sw2025/docs/SKETCH_INTENT.md`) and keep their output with the record.
 - User-interface names are localised ("Front Plane" / "Plan de face"): use the names in the feature tree of the file, which travel with it.
 - Fail loudly: check that each creating call returned a feature, and `whats_wrong(d)` after a risky step.
 

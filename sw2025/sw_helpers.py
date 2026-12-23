@@ -2288,3 +2288,12 @@ _cad_tools = _importlib.reload(_cad_tools)
 for _n in _cad_tools.__all__:
     globals()[_n] = getattr(_cad_tools, _n)
 __all__ = __all__ + [n for n in _cad_tools.__all__ if n not in __all__]
+
+# ---------------------------------------------------------------- sketches a person can edit (sketch_intent.py)
+# SKETCH-INTENT (2026-12-23): sketch_quality, sketch_from_intent, edit_test... Guide: docs/SKETCH_INTENT.md
+import sketch_intent as _sketch_intent  # noqa: E402
+
+_sketch_intent = _importlib.reload(_sketch_intent)
+for _n in _sketch_intent.__all__:
+    globals()[_n] = getattr(_sketch_intent, _n)
+__all__ = __all__ + [n for n in _sketch_intent.__all__ if n not in __all__]

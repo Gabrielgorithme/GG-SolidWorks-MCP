@@ -23,8 +23,13 @@ Server: `GG-SolidWorks-MCP\sw2025\server.py` (pywin32, early binding on sldworks
 - Never rename files/titles unless explicitly asked. Moving to a folder he names is OK when he asks.
 - Before structural changes (mates, references, file moves) make a zip backup of the SW files (e.g. `<project folder>_backup_<date>_SW.zip` next to the project, *.SLDPRT/ASM/DRW only, skip `~$` lock files) and `testzip()` it.
 
+## Drawing and correcting parts (Gabriel, 2026-12-23): read `sw2025/docs/SKETCH_INTENT.md` first
+- **Correct the original, don't stack.** Ask which existing sketch makes the wall, then `set_dim` or `sketch_edit` it. A new feature only for a real separate operation. Old patches: `patch_audit`, then the fold recipe (`shape_snapshot`, `sketch_edit`, `fold_delete`, `shape_compare` within 0.001 mm).
+- **Draw with `sketch_from_intent`**: relations first, then few NAMED dimensions with round values from a real datum; shared values with `globals_set`; features with `extrude_named`, `revolve_named`, `sweep_named`, `fillet_named`. Never coordinates per point, never `D1`, never 4 decimals without a `why`.
+- **Done means shown**: the `sketch_quality` table says "editable yes, agent standard yes" for what you made, `edit_test` passes on three named dimensions, `patch_audit` has no "yes" row of yours. Put all three in the report.
+
 ## sw_run_script essentials
-- Globals: `swApp` (ISldWorks), `active_doc()`, `as_specific(doc)`, `cast(obj,"IFeature")`, `C` (swconst), `VARIANT`, `pythoncom`, `state` (dict), `json`, `time`.
+- Globals: `swApp` (ISldWorks), `active_doc()`, `as_specific(doc)` (IPartDoc / IAssemblyDoc, only for their own methods; GetTitle and SaveAs3 are on `active_doc()`), `cast(obj,"IFeature")`, `C` (swconst), `VARIANT`, `pythoncom`, `state` (dict), `json`, `time`.
 - Toolbox first (cad_tools.py): `comp`/`comps`, `feature(doc, name)`, `dim`/`set_dim`, `mass`, `bodies`, `clearance(s)`, `interference`, `sweep` (always restores), `rotate_about`, `reload`, `rename`, `dialogs`/`quiet`, `report`, `save_verified`.
 - Preloaded helpers (sw_helpers.py, use them instead of rewriting): `components(asm=None, top_only=False)`, `find_components(key)` (substring on Name2/path — the reliable one), `find_component(key)` (unreliable with full 'sub/comp-1' paths), `comp_doc(comp)`, `docs()`, `features(doc=None, sub=False)`, `mates(asm=None)` (walks folders, lists InPlace mates), `cylinders(comp)`, `coaxial(compA, compB)`, `world_point/world_vector(comp, v)`, `snapshot_positions()` + `compare_positions(before, after)` (list of dicts: composant, deplacement_m, rotation, disparu), `external_refs(doc)`, `whats_wrong(doc)`, `tree(doc)`, `save_dirty(dry_run=False)`, `enum_name(enum, value)`, `with timed("label"):`.
 - The server wraps scripts in `swApp.CommandInProgress = True` (measured 32.8 → 6.6 ms per face query, COM round-trip 3.7 → 0.13 ms).

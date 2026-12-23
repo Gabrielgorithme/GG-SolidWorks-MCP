@@ -88,7 +88,7 @@ Pour des agents, régler le client et le serveur ensemble, par exemple `MCP_TOOL
 Avec `SWMCP_READONLY=1` (ou `server.py --readonly`), le serveur refuse, avec `error.kind = "read_only_server"` :
 
 - tous les enregistrements, « enregistrer sous », exports et copies de documents de l'API (`Save*`, `SaveAs*`, `Extension.SaveAs*`, `SaveToFile*`, `ExportToDWG*`, `SavePackAndGo`, `CopyDocument`, `MoveDocument`...), interceptés dans les enveloppes générées, quel que soit le script ;
-- les fonctions qui modifient ou écrivent un modèle : `save_verified`, `save_dirty`, `export_step`, `backup_zip`, `set_dim`, `rename`, `fillet_reapply`, `sketch_define`, `sketch_spline_redraw`, `sketch_delete_unused` (leurs modes `dry_run` restent permis) ;
+- les fonctions qui modifient ou écrivent un modèle : `save_verified`, `save_dirty`, `export_step`, `backup_zip`, `set_dim`, `rename`, `fillet_reapply`, `sketch_define`, `sketch_spline_redraw`, `sketch_delete_unused`, celles de `sketch_intent.py` sauf `sketch_quality`, `patch_audit`, `edit_test` et `shape_*` (leurs modes `dry_run` restent permis) ;
 - `open()` d'un fichier SolidWorks en écriture.
 
 `open_doc` ouvre alors toujours en lecture seule. Les mesures, la relecture et `sweep` (qui remet tout en place et ne reconstruit pas) restent disponibles. `SWMCP_DENY_PATHS` s'applique dans tous les modes : aucun enregistrement, export, copie ou `open()` en écriture sous ces dossiers (`error.kind = "denied_path"`). C'est une protection contre les erreurs, pas un bac à sable : un script qui écrit exprès par `os` ou `shutil` n'est pas arrêté.
@@ -127,6 +127,7 @@ Fonctions utilitaires préchargées ([sw_helpers.py](sw_helpers.py), aussi acces
 | `save_dirty(dry_run=False)` | enregistre les documents modifiés et nommés (pièces, puis assemblages, puis plans). Seulement avec l'accord de l'utilisateur. |
 | `timed("label")` | `with timed("scan"): ...` affiche la durée |
 | `tree(doc=None)` | le dict renvoyé par `sw_tree` |
+| `patch_audit`, `sketch_edit`, `fold_delete`, `sketch_quality`, `sketch_from_intent`, `edit_test`, ... | corriger l'esquisse d'origine au lieu d'empiler, dessiner des esquisses modifiables à la main : voir [docs/SKETCH_INTENT.md](docs/SKETCH_INTENT.md) |
 | `sketch_audit`, `sketch_define`, `sketch_spline_redraw`, `sketch_describe`, ... | esquisses totalement contraintes avec des cotes d'intention : voir [docs/SKETCH_METHOD.md](docs/SKETCH_METHOD.md) |
 
 Boîte à outils pour agents ([cad_tools.py](cad_tools.py), préchargée aussi) : chaque fonction remplace un bout de code que les agents réécrivaient à la main dans des centaines de scripts. Les noms ou objets sont acceptés partout ; une recherche ratée lève `LookupError` avec les noms les plus proches.
