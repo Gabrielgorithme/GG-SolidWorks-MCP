@@ -13,7 +13,7 @@ During a script (fast=True):
   ActivateDoc*           shows the window: the script asked for one (dimensions, some sketch commands need it).
                          It is hidden again when the script ends. show(doc) keeps it.
   WINDOW members         (SaveBMP) get a window just for the call; an assembly keeps it until the script ends. Hiding it
-                         earlier makes the components a script already holds answer None to GetBox (Winder,
+                         earlier makes the components a script already holds answer None to GetBox (second PC,
                          2026-12-24), so a search for neighbours would skip parts and say nothing. For the same
                          reason: fetch components again in each script, don't keep them in `state`.
   ClosestDistance        answers -1 until the assembly has had a window once: it gets one and is asked again.
