@@ -148,6 +148,8 @@ def main(argv):
     os.environ["SWMCP_DATA_DIR"] = os.path.join(tmp, "data")
     os.environ["SWMCP_SCRATCH_DIR"] = tmp
     import pythoncom
+    import win32api
+    import win32process
     import server
     import sw_hidden
 
@@ -156,6 +158,13 @@ def main(argv):
     if sw.GetDocuments():
         print("NOT RUN: a document is open")
         return 2
+
+    def memory_mb():
+        try:
+            h = win32api.OpenProcess(0x1000, False, sw.GetProcessID())
+            return round(win32process.GetProcessMemoryInfo(h)["PagefileUsage"] / 2**20)
+        except Exception:  # noqa: BLE001 - SolidWorks gone
+            return None
 
     def one(code):
         t = time.perf_counter()
@@ -194,7 +203,7 @@ def main(argv):
             code = code.replace("components(", "by_name(").replace("comps(", "by_name(").replace("find_by_name(", "find_components(")
             code = "by_name = lambda *a, **k: sorted(components(*a, **k), key=lambda c: c.Name2)\n" + code
             with open(progress, "a", encoding="utf-8", newline="\n") as fh:      # a crash leaves its step here
-                fh.write(f"{time.strftime('%H:%M:%S')} {mode}: {name}\n")
+                fh.write(f"{time.strftime('%H:%M:%S')} {memory_mb()} MB {mode}: {name}\n")
             r = one(f"T = {T!r}\n" + code)
             if (r["error"] or "").startswith("sw_gone"):
                 print(f"SOLIDWORKS IS GONE in the pass '{mode}', step '{name}': {r['error']}")
