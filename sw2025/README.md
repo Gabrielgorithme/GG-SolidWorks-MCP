@@ -46,6 +46,12 @@ Les membres que l'API déclare `object` mais qui rendent toujours la même inter
 
 Par défaut, chaque script tourne avec `swApp.CommandInProgress = True` et sans redessin : vues (`IModelView.EnableGraphicsUpdate = False`) et arbre de création (`IFeatureManager.EnableFeatureTree` et `EnableFeatureTreeWindow = False`) de tous les documents affichés, y compris ceux que le script ouvre, active ou recharge ([sw_nodraw.py](sw_nodraw.py)). Tout est rétabli dans un `finally`, même si le script plante ; si un rétablissement échoue, `notes` le dit et le script suivant réessaie. Limites : l'aide de l'API ne garantit `EnableGraphicsUpdate` que pour les sélections, et la première image d'une fenêtre que `OpenDoc6` vient d'ouvrir est quand même dessinée.
 
+**Fichiers ouverts sans fenêtre** (`sw_hidden.py`, coupé par `SWMCP_HIDDEN_OPEN=0` ou `fast=False`). Pendant un script, `OpenDoc*` et `LoadFile*` n'affichent rien ; `active_doc()` et `swApp.ActiveDoc` rendent quand même le dernier document ouvert, aussi au script suivant, sauf si l'utilisateur a mis une autre fenêtre devant. `activate(d)` donne une fenêtre jusqu'à la fin du script, `SaveBMP`, `sw_screenshot` et `interference()` le temps de l'appel, `show(d)` pour de bon. Un script qui laisse un document ouvert le dit dans `notes` ; `close_own()` ferme ce que les scripts ont ouvert et rien d'autre.
+
+**Défaut interne** (`sw_fault.py`, coupé par `SWMCP_FAULT_STOP=0`). « The server threw an exception » (-2147417851) arrête le script même sous un `except`, n'enregistre plus rien, rend `error.kind = "restart_needed"` et écrit `restart_needed.json` dans `SWMCP_DATA_DIR`. Tant que SolidWorks n'a pas redémarré, seul `close_own()` est exécuté.
+
+Vérification sur SolidWorks ouvert, avec des copies : `tests/hidden_live_check.py`.
+
 Mesure sur SolidWorks 2025 SP5, avec un balayage des faces d'un assemblage (`GetArea` + `IsCylinder` par face) :
 
 | Mode | Temps par face |
@@ -75,6 +81,8 @@ Pour des agents, régler le client et le serveur ensemble, par exemple `MCP_TOOL
 | `SWMCP_DATA_DIR` | `%LOCALAPPDATA%\GG-SolidWorks-MCP` | `jobs.json`, sorties complètes, journal des fonctions |
 | `SWMCP_AUTOCAST` | 1 | `0` coupe le typage automatique |
 | `SWMCP_FREEZE_TREE` | 1 | `0` laisse l'arbre de création se redessiner pendant les scripts |
+| `SWMCP_HIDDEN_OPEN` | 1 | `0` : les scripts ouvrent les fichiers dans une fenêtre, comme avant (`sw_hidden.py`) |
+| `SWMCP_FAULT_STOP` | 1 | `0` : un défaut interne de SolidWorks redevient une erreur ordinaire (`sw_fault.py`) |
 | `SWMCP_SCRATCH_DIR` | `%TEMP%\swmcp_scratch` | dossier par défaut de `copy_to_scratch` |
 | `SWMCP_READONLY` | 0 | `1` (ou l'option `--readonly`) : serveur en lecture seule, voir plus bas |
 | `SWMCP_DENY_PATHS` | vide | dossiers (séparés par `;`) où rien ne doit être écrit |

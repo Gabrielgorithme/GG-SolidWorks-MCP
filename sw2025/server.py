@@ -63,8 +63,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import sw_calllog  # noqa: E402
+import sw_fault  # noqa: E402
 import sw_guard  # noqa: E402
 import sw_helpers  # noqa: E402
+import sw_hidden  # noqa: E402
 import sw_nodraw  # noqa: E402
 import sw_types  # noqa: E402
 import swmcp_core as core  # noqa: E402
@@ -144,6 +146,7 @@ def _load_typelibs(major=None):
     sw_types.install(mod, _cast)  # retours `object` à type fixe : rendus déjà typés
     sw_guard.install(mod)  # enregistrements / exports : refusés en lecture seule ou sous SWMCP_DENY_PATHS
     sw_nodraw.install(mod)  # documents ouverts / activés / fermés par un script : pas de redessin
+    sw_hidden.install(mod, _cast)  # documents ouverts sans fenêtre (SWMCP_HIDDEN_OPEN=0 : comme avant)
     return mod
 
 
@@ -250,21 +253,59 @@ def _fast_on(sw):
     des erreurs de rétablissement."""
     sw.CommandInProgress = True
     thaw = sw_nodraw.begin(sw, _cast)
+    end_hidden = sw_hidden.begin(sw, _cast)
 
     def restore():
         errs = thaw()
+        h = end_hidden()  # après thaw : une fenêtre refermée doit redevenir normale si on la rouvre
+        errs = errs + h["errors"]
+        restore.left_open = h["left_open"]
         try:
             sw.CommandInProgress = False
         except Exception:
             pass
         try:
             doc = _active_doc()  # le document actif de départ a pu être fermé par le script
-            if doc is not None:
+            if doc is not None and doc.Visible:
                 doc.GraphicsRedraw2()
         except Exception:
             pass
         return errs
+    restore.left_open = []
     return restore
+
+
+def _sw_pid(sw):
+    try:
+        return int(sw.GetProcessID())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_CLOSE_ONLY = re.compile(r"\s*(result\s*=\s*)?close_own\(\s*((discard\s*=\s*)?(True|False))?\s*\)\s*")
+
+
+def _restart_error(reason, line=None):
+    return {"kind": "restart_needed", "type": "InternalFault", "line": line, "code": None, "signature": None,
+            "message": f"SolidWorks had an internal fault: {reason}",
+            "hint": "SolidWorks crashed inside a call and caught it; it often dies later. The script was stopped and "
+                    "nothing more is saved or run in this SolidWorks. Close what scripts opened with close_own() "
+                    "(close_own(discard=True) drops unsaved changes) as the only line of a script, then stop and report "
+                    "restart_needed. Never restart it yourself while a document that is not yours is open."}
+
+
+def _fault(sw, pid, reason):
+    """Après un défaut interne : ferme ce que les scripts ont ouvert et qui n'est pas modifié, n'enregistre rien,
+    et l'écrit pour le chien de garde et les autres serveurs (restart_needed.json)."""
+    sw_fault.record(pid, reason, docs=None)  # d'abord : si SolidWorks meurt ci-dessous, la trace existe
+    closed, docs = None, None
+    try:
+        closed = sw_hidden.close_own(sw, _cast)
+        docs = sw_hidden.describe_docs(sw, _cast)
+    except Exception:  # noqa: BLE001
+        pass
+    sw_fault.record(pid, reason, docs=docs, closed=closed)
+    return {"closed": closed, "docs": docs}
 
 
 # ---------------------------------------------------------------- tâches
@@ -443,8 +484,11 @@ def _ping(_out=None):
                   "path": doc.GetPathName() or None, "dirty": bool(doc.GetSaveFlag())}
     st = _sw_state()
     nxt, hint = core.ping_next(True, dialogs=st.get("dialogs") or [])
+    known = sw_fault.current(_sw_pid(sw))
+    if known:
+        nxt, hint = "restart_needed", _restart_error(known.get("reason"))["hint"]
     r = {"ok": True, "running": True, "revision": rev, "binding": "early", "active_doc": active,
-         "dialogs": st.get("dialogs"), "autocast": sw_types.enabled(), "default_wait_s": DEFAULT_WAIT_S,
+         "dialogs": st.get("dialogs"), "hidden_open": sw_hidden.enabled(), "autocast": sw_types.enabled(), "default_wait_s": DEFAULT_WAIT_S,
          **sw_guard.status(),
          "next": nxt, "hint": hint}
     if (_state["major"] or MIN_MAJOR) < MIN_MAJOR:
@@ -486,24 +530,45 @@ def _run_script(code, fast, autocast, filename, out):
     except AttributeError:
         pass
     notes = []
+    pid = _sw_pid(sw)
+    known = sw_fault.current(pid)
+    if known and not _CLOSE_ONLY.fullmatch(code):
+        return {"ok": False, "stdout": "", "error": _restart_error(f"{known.get('reason')} (at {known.get('at')})"),
+                "sw": _sw_state(h)}
     use_ac = bool(autocast) and not core.late_bound_style(code)
     if autocast and not use_ac:
         notes.append("auto-cast off for this script: it reads a method without parentheses (late-bound style)")
     old_ac = sw_types.set_enabled(use_ac)
     restore = _fast_on(sw) if fast else None
     err = None
+    unwatch = sw_fault.watch(None if known else pid, filename)
     try:
         exec(compile(code, filename, "exec"), ns)
-    except Exception as e:  # noqa: BLE001
+    except (Exception, sw_fault.InternalFault) as e:  # noqa: BLE001
         tb = traceback.format_exc()
-        err = core.classify(type(e).__name__, str(e), tb, code, filename,
-                            signatures=_member_signatures, members=_members)
+        if isinstance(e, sw_fault.InternalFault) or (sw_fault.is_fault(e) and sw_fault.enabled()):
+            err = _restart_error(str(e), core.script_line(tb, filename))
+        else:
+            err = core.classify(type(e).__name__, str(e), tb, code, filename,
+                                signatures=_member_signatures, members=_members)
         err["traceback"] = core.short_traceback(tb, filename)
     finally:
+        fault = unwatch()
         errs = restore() if restore else None
         if errs:
             notes.append("drawing not fully switched back on (the next script tries again): " + "; ".join(errs[:3]))
+        left = getattr(restore, "left_open", None)
+        if left and not fault:
+            notes.append(f"this script left {len(left)} document(s) open: {left[:8]}. Close them when done: "
+                         "`with opened(path) as d:`, close_doc(d), or close_own()")
         sw_types.set_enabled(old_ac)
+    if known:  # close_own() seul : la liste pour le chien de garde est refaite
+        sw_fault.record(pid, known.get("reason"), docs=sw_hidden.describe_docs(sw, _cast))
+    elif fault or (err or {}).get("kind") == "restart_needed":
+        reason, line = fault or (err["message"], err["line"])
+        err = _restart_error(reason, line)
+        err["code"] = core.code_line(code, line) or None
+        err["after_fault"] = _fault(sw, pid, reason)
     data = ns.get("result")
     if not isinstance(data, (dict, list, tuple, str, int, float, bool)):
         data = None
@@ -533,11 +598,12 @@ def _screenshot(width: int, height: int, fmt: str = "jpeg", quality: int = 75):
     doc = _active_doc()
     if doc is None:
         raise RuntimeError("Aucun document actif.")
-    sw_nodraw.thaw_doc(doc, _cast)
     tmp = os.path.join(tempfile.gettempdir(), "swmcp2025_capture.bmp")
     if os.path.exists(tmp):
         os.remove(tmp)
-    ok = doc.SaveBMP(tmp, width, height)
+    with sw_hidden.window(doc):  # un document ouvert sans fenêtre en reçoit une pour la photo
+        sw_nodraw.thaw_doc(doc, _cast)
+        ok = doc.SaveBMP(tmp, width, height)
     if not ok or not os.path.exists(tmp):
         raise RuntimeError("SaveBMP a échoué.")
     buf = io.BytesIO()
@@ -734,6 +800,7 @@ HELPERS FIRST (all preloaded, units in key suffixes: _mm, _mm3, _g, _deg):
   sweep(asm, driver, values, measure)    pose / dimension sweep, ALWAYS restored and verified
   part_check, asm_check, inventory, inventory_diff, flat_mill_check, fillet_record / fillet_reapply
   open_doc, opened(path), activate, close_doc, reload(doc), rename(doc, f, new), quiet(), dialogs()
+  close_own() closes what scripts opened; show(doc) leaves a document in a window for the user
   save_verified(doc) (only after a backup; never save without the user's agreement), export_step
   report(obj) prints one compact JSON line. Sketches: sketch_* (docs/SKETCH_METHOD.md).
 Globals: swApp, active_doc(), as_specific(d), cast(obj,"IFeature"), C (swconst), enum_name, VARIANT,
@@ -744,6 +811,8 @@ Methods need parentheses: doc.GetTitle(). ByRef: `out` params are not passed, `i
 both come back in a tuple: ok, err, warn = doc.Save3(1, 0, 0). API units: m, rad.
 fast=True (default): CommandInProgress + no redraw of views and feature trees, also for documents the
 script opens or activates (~10x faster), restored at the end. SaveBMP still works.
+Files open WITHOUT a window; active_doc() is still the last one opened. activate(d) gives a window until
+the script ends. Close what you open: a note lists what is left. error.kind "restart_needed": see its hint, stop.
 wait_s: after that the call returns state "running" + job_id; the script goes on; sw_job_result(job_id)
 collects it. Default from SWMCP_DEFAULT_WAIT_S (50 s; 290 suits Claude Code). Scripts run one at a time.
 Avoid anything that opens a modal dialog. raw=True returns the old plain-text form."""
@@ -762,7 +831,7 @@ def _build_server():
     async def sw_ping() -> CallToolResult:
         """Light check that SolidWorks 2025+ answers. JSON: {ok, running, revision, active_doc:{title,
         type, path, dirty}, dialogs, next, hint}. `next` is one of ok | busy_wait | dialog_open |
-        sw_not_running: do what `hint` says. Answers at once while a job holds SolidWorks."""
+        restart_needed | sw_not_running: do what `hint` says. Answers at once while a job holds SolidWorks."""
         b = _busy()
         if b:
             jid, j = b

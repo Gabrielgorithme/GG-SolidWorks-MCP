@@ -39,13 +39,14 @@ _here = os.path.dirname(os.path.abspath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 import sw_guard  # noqa: E402
+import sw_hidden  # noqa: E402
 import swmcp_core  # noqa: E402
 
 __all__ = [
     # namespace conveniences (avoid NameError in scripts)
     "math", "os", "time", "re",
     # session
-    "open_doc", "opened", "open_windows", "activate", "close_doc", "feature", "ftype", "body_list",
+    "open_doc", "opened", "open_windows", "activate", "close_doc", "close_own", "show", "feature", "ftype", "body_list",
     "dim_input_off", "quiet", "dialogs", "rebuild", "copy_to_scratch", "backup_zip", "save_verified", "timed_log",
     # checks
     "part_check", "asm_check", "snapshot_all", "nothing_moved",
@@ -240,6 +241,23 @@ def close_doc(doc, only_if_clean=True):
         return False
     H.swApp.CloseDoc(d.GetTitle())
     return True
+
+
+@_logged
+def close_own(discard=False):
+    """Close every document scripts opened in this SolidWorks, never another one (it may be the user's). One with
+    unsaved changes is left, unless discard=True (nothing is saved). -> {closed, left_unsaved, not_ours}."""
+    H = _H()
+    return sw_hidden.close_own(H.swApp, H.cast, discard)
+
+
+@_logged
+def show(doc):
+    """Put a document (scripts open files without a window) in a window and leave it there, for the user."""
+    H = _H()
+    d = _cast(doc, "IModelDoc2")
+    sw_hidden.show(H.swApp, H.cast, d)
+    return d.GetTitle()
 
 
 def ftype(f):
@@ -1524,24 +1542,25 @@ def interference(asm=None, a=None, others=None, coincident=False, sub_as_comp=Fa
     if co:
         d.ClearSelection2(True)
         mgr = None
-        try:
-            ca.Select4(False, None, False)
-            for c in co:
-                c.Select4(True, None, False)
-            mgr = _cast(A.InterferenceDetectionManager, "IInterferenceDetectionMgr")
-            mgr.TreatCoincidenceAsInterference = bool(coincident)
-            mgr.TreatSubAssembliesAsComponents = bool(sub_as_comp)
-            mgr.IncludeMultibodyPartInterferences = False
-            mgr.UseTransform = True
-            for it in mgr.GetInterferences() or ():
-                it = _cast(it, "IInterference")
-                names = [_cast(x, "IComponent2").Name2 for x in (it.Components or ())]
-                hits.append({"a": names[0] if names else None, "b": names[1] if len(names) > 1 else None,
-                             "volume_mm3": round(it.Volume * 1e9, 4)})
-        finally:
-            if mgr is not None:
-                mgr.Done()
-            d.ClearSelection2(True)
+        with sw_hidden.window(d):  # the detection manager does not exist for a document without a window
+            try:
+                ca.Select4(False, None, False)
+                for c in co:
+                    c.Select4(True, None, False)
+                mgr = _cast(A.InterferenceDetectionManager, "IInterferenceDetectionMgr")
+                mgr.TreatCoincidenceAsInterference = bool(coincident)
+                mgr.TreatSubAssembliesAsComponents = bool(sub_as_comp)
+                mgr.IncludeMultibodyPartInterferences = False
+                mgr.UseTransform = True
+                for it in mgr.GetInterferences() or ():
+                    it = _cast(it, "IInterference")
+                    names = [_cast(x, "IComponent2").Name2 for x in (it.Components or ())]
+                    hits.append({"a": names[0] if names else None, "b": names[1] if len(names) > 1 else None,
+                                 "volume_mm3": round(it.Volume * 1e9, 4)})
+            finally:
+                if mgr is not None:
+                    mgr.Done()
+                d.ClearSelection2(True)
     hits.sort(key=lambda h: -h["volume_mm3"])
     try:
         marked = dirty0 is False and bool(d.GetSaveFlag())

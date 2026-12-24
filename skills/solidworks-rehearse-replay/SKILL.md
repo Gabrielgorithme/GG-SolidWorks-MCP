@@ -61,6 +61,8 @@ Only the active configuration is compared. Colours, sketch construction geometry
 - **Saving an assembly also saves its changed parts**, wherever they were loaded from.
 - **A synced cloud folder on the second PC is the real CAD.** Never open or save there. `SWMCP_DENY_PATHS=<that folder>` in that server's environment refuses saves, exports and `open()` for writing under it. It does not stop `os` or `shutil`, and it compares the path as written (a junction gets past it).
 - **`ForceRebuild3` moves flexible mechanisms**: `EditRebuild3` on assemblies. Even that can throw a loosely mated part far away, so compare positions before a save.
+- **Files open without a window** on both PCs (server of 2026-12-24 on): pass `d` to every helper, `activate(d)` before raw sketch dimensions. The replay looks the same as the rehearsal with nothing on the screen.
+- **`restart_needed`** (an internal fault of SolidWorks): the attempt is void on either PC. Nothing was saved after the fault; compare the files with the backup, restart SolidWorks, rehearse or replay from the start.
 - **Interference checks can crash SolidWorks**: 3 crashes after about 11 checks (12-21), cause unknown. Save first, use `clearance()` for a yes/no answer, and run `interference()` last. Keep it out of the edit script.
 - **A restarted server loses `state` and running jobs.** Keep results in files.
 - **A replay that dies half-way is not started again**: compare the files with the backup first.

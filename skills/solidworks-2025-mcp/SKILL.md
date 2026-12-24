@@ -28,6 +28,12 @@ Server: `GG-SolidWorks-MCP\sw2025\server.py` (pywin32, early binding on sldworks
 - **Draw with `sketch_from_intent`**: relations first, then few NAMED dimensions with round values from a real datum; shared values with `globals_set`; features with `extrude_named`, `revolve_named`, `sweep_named`, `fillet_named`. Never coordinates per point, never `D1`, never 4 decimals without a `why`.
 - **Done means shown**: the `sketch_quality` table says "editable yes, agent standard yes" for what you made, `edit_test` passes on three named dimensions, `patch_audit` has no "yes" row of yours. Put all three in the report.
 
+## Windows, crashes, restarts (study of 14 crashes, 2026-12-24)
+- **Files open without a window.** `active_doc()` is still the last one opened, also in the next script. `activate(d)` gives a window until the script ends (dimensions need it), `show(d)` leaves one for the user. `SWMCP_HIDDEN_OPEN=0` turns it off.
+- **Close what you open**: `with opened(path) as d:`; a note lists what a script leaves open. `close_own()` closes what scripts opened, never the user's documents.
+- **`error.kind = "restart_needed"`**: SolidWorks crashed inside a call and caught it ("The server threw an exception"); five of six such processes died later. Nothing is saved or run any more. Send `close_own()` (or `close_own(discard=True)`) as the whole script, stop, report it. Do not restart it yourself.
+- Closing one document and then activating or opening another is fine (66 of 69 times), and so is a SolidWorks open for many hours: neither causes the crashes. Don't add waits or restarts for them.
+
 ## sw_run_script essentials
 - Globals: `swApp` (ISldWorks), `active_doc()`, `as_specific(doc)` (IPartDoc / IAssemblyDoc, only for their own methods; GetTitle and SaveAs3 are on `active_doc()`), `cast(obj,"IFeature")`, `C` (swconst), `VARIANT`, `pythoncom`, `state` (dict), `json`, `time`.
 - Toolbox first (cad_tools.py): `comp`/`comps`, `feature(doc, name)`, `dim`/`set_dim`, `mass`, `bodies`, `clearance(s)`, `interference`, `sweep` (always restores), `rotate_about`, `reload`, `rename`, `dialogs`/`quiet`, `report`, `save_verified`.

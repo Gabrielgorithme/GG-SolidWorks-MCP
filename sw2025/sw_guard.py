@@ -25,6 +25,8 @@ import functools
 import os
 import sys
 
+import sw_fault
+
 
 class ReadOnlyError(PermissionError):
     """Refused because the server runs read-only."""
@@ -127,6 +129,7 @@ def install(mod):
 
         @functools.wraps(orig)
         def guarded(self, *a, __orig=orig, __how=how, __name=f"{cname}.{member}", **k):
+            sw_fault.refuse_if_faulted(__name)
             if readonly() or deny_paths():
                 check_model_write(_target(self, __how, a), __name)
             return __orig(self, *a, **k)
