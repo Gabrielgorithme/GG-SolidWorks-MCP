@@ -1,10 +1,16 @@
 """Live check of sw_hidden: every documented helper on files opened WITHOUT a window, against the same with one.
 
-    .venv\\Scripts\\python tests\\hidden_live_check.py <folder> <a part under it> <an assembly under it> [out.json]
+    .venv\\Scripts\\python tests\\hidden_live_check.py <folder> <a part under it> <an assembly under it> [out.json [words]]
 
 Give COPIES: <folder> is a scratch folder that holds the part, the assembly and all it uses. The part is copied
 again for each pass; the assembly is only read, except in memory (closed without saving). Runs THIS checkout's
 server code directly, so the installed MCP server is not changed. Refuses to start when a document is open.
+
+SolidWorks gives faces, and clearances of the same size, in an order that changes from run to run, with windows too:
+those two lists are sorted. words: only the steps whose name holds one of them (comma between), and the opens.
+
+A third pass, "fresh", runs each step (not those that build on the one before) right after a hidden open: in the pass
+"hidden" an earlier step can have given the document a window. HIDDEN_CHECK_PASSES=fresh runs only that one.
 
 Each step is one script, as an agent would send it, first with windows, then without; "same" compares the values.
 Exit code 0 = every step ran without a window and gave the same answer; 3 = SolidWorks died (progress.txt in the
@@ -33,10 +39,10 @@ PART = [
      "es, fs = find_edges(active_doc()), find_faces(active_doc())\nresult = [len(es), len(fs)]"),
     ("part_check", "result = part_check()"),
     ("inventory, inventory_diff", "a = inventory()\nresult = [len(a), inventory_diff(a, inventory())]"),
-    ("flat_mill_check", "result = str(flat_mill_check())[:3000]"),
+    ("flat_mill_check", "r = flat_mill_check()\nresult = [len(r['items']), sorted(str(x) for x in r['items'])]"),
     ("whats_wrong, external_refs", "result = [whats_wrong(), str(external_refs())[:500]]"),
     ("sketch_audit, sketch_describe, sketch_snapshot, sketch_compare",
-     "s = sketch_snapshot()\nresult = [str(sketch_audit())[:3000], str(sketch_describe())[:3000], sketch_compare(s, sketch_snapshot())['ok']]"),
+     "s = sketch_snapshot()\nresult = [str(sketch_audit()), str(sketch_describe()), sketch_compare(s, sketch_snapshot())['ok']]"),
     ("sketch_quality, patch_audit", "q, p = sketch_quality(), patch_audit()\nresult = [sketch_quality_table(q), patch_audit_table(p)]"),
     ("dim, set_dim, back",
      "d = active_doc()\nn = next(x for f in features(d, sub=True) if ftype(f) == 'ProfileFeature' for x in [f'D1@{f.Name}'] if d.Parameter(x) is not None)\n"
@@ -72,9 +78,9 @@ NEW = [
      "f = fillet_named(d, 'Fillet_Corners', 3, near=[(20, 10, 2.5), (-20, 10, 2.5)], radius_name='Corner_R')\n"
      "err = d.SaveAs3(T['a'], 0, 0)\nresult = [s.get('status') if isinstance(s, dict) else None, mass(d)['volume_mm3'], whats_wrong(d), err]"),
     ("close_own", "result = [len(close_own(discard=True)['not_ours']), len(docs())]"),
-    ("sketch_edit, edit_test on a file opened again",
+    ("edit_test, set_dim on a file opened again",
      "d = open_doc(T['a'])\nr = edit_test(d, [('Plate_L@Sketch_Plate', 44, '+'), ('Hole_D@Sketch_Plate', 7, '-')])\n"
-     "sketch_edit(d, 'Sketch_Plate', dims={'Hole_D': ('dia', 'Hole', 8)}) if False else set_dim(d, 'Hole_D@Sketch_Plate', value_mm=8)\n"
+     "set_dim(d, 'Hole_D@Sketch_Plate', value_mm=8)\n"
      "result = [r['ok'], mass(d)['volume_mm3'], active_doc().GetPathName()]"),
     ("sketch on a file opened again: sketch_from_intent, extrude_named cut",
      "d = active_doc()\nplanes = [f.Name for f in features(d) if ftype(f) == 'RefPlane']\n"
@@ -82,6 +88,15 @@ NEW = [
      " dims={'Pin_D': ('dia', 'Pin', 4), 'Pin_X': ('x', 'O', 'P', 10)})\n"
      "extrude_named(d, s, 'Cut_Pin', cut=True, through=True)\nresult = [mass(d)['volume_mm3'], whats_wrong(d)]"),
     ("fillet_record, fillet_reapply", "d = active_doc()\nr = fillet_record(d)\nx = fillet_reapply(d, r)\nresult = [str(x)[:600], mass(d)['volume_mm3'], whats_wrong(d)]"),
+    ("sketch_edit: a second hole in the plate's sketch",
+     "d = active_doc()\nr = sketch_edit(d, 'Sketch_Plate', points={'Q': (0, 6)}, entities={'Extra': ('circle', 'Q', 3)}, relations=[('same_x', 'O', 'Q')],\n"
+     " dims={'Extra_D': ('dia', 'Extra', 3), 'Extra_Y': ('y', 'O', 'Q', 6)})\nrebuild(d)\nresult = [r['status'], mass(d)['volume_mm3'], whats_wrong(d)]"),
+    ("sketch (raw API): opened in one script",
+     "d = active_doc()\nd.ClearSelection2(True)\nn = next(f for f in features(d) if ftype(f) == 'RefPlane')\nok = n.Select2(False, 0)\nsm = cast(d.SketchManager, 'ISketchManager')\n"
+     "sm.InsertSketch(True)\nresult = [ok, sm.ActiveSketch is not None]"),
+    ("sketch (raw API): drawn and closed in the next",
+     "d = active_doc()\nsm = cast(d.SketchManager, 'ISketchManager')\na = sm.ActiveSketch is not None\nc = sm.CreateCircleByRadius(0.015, 0.006, 0, 0.001)\nsm.InsertSketch(True)\n"
+     "n = features(d)[-1]\nresult = [a, c is not None, sm.ActiveSketch is None, ftype(n)]"),
     ("mirror feature (raw API)",
      "d = active_doc()\ncast(d.Extension, 'IModelDocExtension')\nplanes = [f for f in features(d) if ftype(f) == 'RefPlane']\nd.ClearSelection2(True)\n"
      "planes[2].Select2(False, 2)\nfeature(d, 'Cut_Pin').Select2(True, 1)\n"
@@ -113,7 +128,7 @@ ASM = [
     ("cylinders, coaxial, world_point", "cs = [c for c in components() if comp_doc(c) is not None and comp_doc(c).GetType() == 1][:6]\nresult = [len(cylinders(c)) for c in cs] + [world_point(cs[0], [0, 0, 0])]"),
     ("mass of a component, of the assembly", "cs = [c for c in components() if comp_doc(c) is not None and comp_doc(c).GetType() == 1]\nresult = [mass(cs[0]), mass(), len(bodies(cs[0]))]"),
     ("clearance, clearances", "cs = [c for c in components() if comp_doc(c) is not None and comp_doc(c).GetType() == 1]\n"
-                              "result = [clearance(None, cs[0], cs[1])['distance_mm'], clearances(None, cs[0], limit=6)]"),
+                              "result = [clearance(None, cs[0], cs[1])['distance_mm'], sorted(clearances(None, cs[0], limit=6), key=str)]"),
     ("sweep", "cs = [c for c in components(top_only=True) if comp_doc(c) is not None and comp_doc(c).GetType() == 1]\n"
               "r = sweep(None, ('transform', cs[0], (0, 0, 0), (0, 0, 1)), [0, 1], [('point', cs[0].Name2, (10, 0, 0))])\nresult = r.get('rows') or str(r)[:500]"),
     ("interference", "cs = [c for c in components() if comp_doc(c) is not None and comp_doc(c).GetType() == 1]\nr = interference(None, cs[0])\nresult = [len(r['checked']), r['hits']]"),
@@ -154,9 +169,10 @@ def main(argv):
                 "notes": r.get("notes"), "out": r["stdout"][-300:],
                 "error": e and f"{e['kind']}: {e['message']} | {e.get('traceback', '')[-400:]}"}
 
-    res, bad = {}, []
+    res, bad, words = {}, [], argv[4].split(",") if len(argv) > 4 else []
     progress = os.path.join(tmp, "progress.txt")
-    for mode in ("window", "hidden"):
+    passes = os.environ.get("HIDDEN_CHECK_PASSES", "window,hidden,fresh").split(",")
+    for mode in passes:
         os.environ["SWMCP_HIDDEN_OPEN"] = "0" if mode == "window" else "1"
         d = os.path.join(tmp, mode)
         os.makedirs(d)
@@ -164,9 +180,17 @@ def main(argv):
              "b": os.path.join(d, "probe_b.SLDPRT"), "asm2": os.path.join(d, "probe_asm.SLDASM")}
         shutil.copyfile(part, T["part"])
         os.chmod(T["part"], 0o666)
-        for name, code in PART + ASM + NEW:                      # NEW last: it adds a mate, the riskiest call here
+        for name, code in [s for s in PART + ASM + NEW if not words or s[0].startswith(("open_doc", "close_own of"))
+                           or any(w in s[0] for w in words)]:                      # NEW last: it adds a mate, the riskiest call here
             if mode == "window" and name.startswith("close_own"):       # no ledger with windows: close all of it
                 code = "while docs():\n    swApp.CloseDoc(min(docs(), key=lambda q: -q.GetType()).GetTitle())\nresult = [0, 0]"
+            if mode == "fresh":
+                if (name, code) in NEW or name.startswith(("open_doc", "close")):
+                    continue
+                o = "T['asm'], readonly=True" if (name, code) in ASM else "T['part']"
+                r = one(f"T = {T!r}\nclose_own(discard=True)\nopen_doc({o})")
+                if not r["ok"]:
+                    print("open before", name, r["error"])
             code = code.replace("components(", "by_name(").replace("comps(", "by_name(").replace("find_by_name(", "find_components(")
             code = "by_name = lambda *a, **k: sorted(components(*a, **k), key=lambda c: c.Name2)\n" + code
             with open(progress, "a", encoding="utf-8", newline="\n") as fh:      # a crash leaves its step here
@@ -188,15 +212,17 @@ def main(argv):
     def plain(x, mode):
         return json.dumps(x, default=str, sort_keys=True).replace("\\\\", "/").replace(f"/{mode}/", "/M/").lower()
     for name, r in res.items():
-        w, h = r["window"], r["hidden"]
-        same = plain(w["data"], "window") == plain(h["data"], "hidden")
-        verdict = "PASS" if h["ok"] and (same or name.startswith("open_doc, ")) and not h["windows_after"] else \
-                  "BOTH FAIL" if not h["ok"] and not w["ok"] else "FAIL"
-        r["verdict"] = verdict
-        if verdict != "PASS":
-            bad.append(name)
-        print(f"{verdict:9} {name}  {w['s']} -> {h['s']} s" + ("" if verdict == "PASS" else
-              f"\n    window: {w['error'] or str(w['data'])[:300]}\n    hidden: {h['error'] or str(h['data'])[:300]} windows_after {h['windows_after']}"))
+        w = r.get("window")
+        for mode in [m for m in r if m != "window"]:
+            h = r[mode]                                                        # compared as numbers: -0.0 is 0.0
+            same = w is None or json.loads(plain(w["data"], "window")) == json.loads(plain(h["data"], mode))
+            verdict = "PASS" if h["ok"] and (same or name.startswith("open_doc, ")) and not h["windows_after"] else \
+                      "BOTH FAIL" if not h["ok"] and w and not w["ok"] else "FAIL"
+            h["verdict"] = verdict
+            if verdict != "PASS":
+                bad.append(f"{mode}: {name}")
+            print(f"{verdict:9} {mode:6} {name}  {w and w['s']} -> {h['s']} s" + ("" if verdict == "PASS" else
+                  f"\n    window: {w and (w['error'] or str(w['data'])[:300])}\n    {mode}: {h['error'] or str(h['data'])[:300]} windows_after {h['windows_after']}"))
     if len(argv) > 3:
         with open(argv[3], "w", encoding="utf-8", newline="\n") as fh:
             json.dump(res, fh, indent=1, default=str)

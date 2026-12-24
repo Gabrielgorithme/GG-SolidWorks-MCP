@@ -49,6 +49,9 @@ def make_mod():
         @Visible.setter
         def Visible(self, on):
             self._visible = on
+            if not on and self.sw.next_up in self.sw.all:           # SolidWorks brings another window forward
+                d, self.sw.next_up = self.sw.next_up, None
+                d.Visible = True
             if self in self.sw.order:
                 self.sw.order.remove(self)
             if on:
@@ -78,6 +81,13 @@ def make_mod():
             self.saved += 1
             return True, 0, 0
 
+        def ClosestDistance(self, _a, _b):
+            self.had_window = getattr(self, "had_window", False) or self._visible
+            return (0.002, (0, 0, 0), (0, 0, 0)) if self.had_window else (-1.0, None, None)
+
+        def EditSketch(self):
+            self.shots.append(self._visible)
+
         def Boom(self):
             raise FAULT
 
@@ -98,9 +108,17 @@ def make_mod():
                 raise FAULT
             return True
 
+    class ISketchManager:
+        def __init__(self, doc):
+            self.doc, self.ActiveSketch = doc, None
+
+        def InsertSketch(self, _rebuild):
+            self.ActiveSketch = "sketch" if self.doc._visible and self.ActiveSketch is None else None
+
     class ISldWorks:
         def __init__(self, *visible):
             self.all, self.order, self.vis, self.pid, self.CommandInProgress = [], [], {1: True, 2: True, 3: True}, 42, False
+            self.next_up = None
             for p in visible:
                 self._add(p, True)
 
@@ -149,7 +167,7 @@ def make_mod():
             if d in self.order:
                 self.order.remove(d)
 
-    return types.SimpleNamespace(ISldWorks=ISldWorks, IModelDoc2=IModelDoc2, IAssemblyDoc=IAssemblyDoc)
+    return types.SimpleNamespace(ISldWorks=ISldWorks, IModelDoc2=IModelDoc2, IAssemblyDoc=IAssemblyDoc, ISketchManager=ISketchManager)
 
 
 class Base(unittest.TestCase):
@@ -238,12 +256,40 @@ class Hidden(Base):
         end()
         self.assertEqual((d.Visible, sw.GetOpenDocumentByName(HIS).Visible, self.path(sw)), (False, True, A))
 
+    def test_a_window_solidworks_brings_forward_at_the_end_is_hidden_unless_it_was_there_before(self):
+        for before in (False, True):
+            sw = self.sw(HIS)
+            end = hid.begin(sw, cast)
+            b = sw.OpenDoc6(B, 1, 1, "", 0, 0)[0]
+            end()
+            b.Visible = before                                      # True: the user put it in a window
+            end = hid.begin(sw, cast)
+            sw.OpenDoc6(A, 1, 1, "", 0, 0)
+            sw.ActivateDoc3("a.sldprt", False, 1, 0)
+            sw.next_up = b
+            self.assertEqual(end()["errors"], [])
+            self.assertEqual((b.Visible, sw.GetOpenDocumentByName(HIS).Visible), (before, True))
+            if not before:
+                self.assertEqual(self.path(sw), A)
+
     def test_picture_gets_a_window_for_the_call(self):
         sw = self.sw(HIS)
         hid.begin(sw, cast)
         d = sw.OpenDoc6(A, 1, 1, "", 0, 0)[0]
         self.assertTrue(d.SaveBMP("x", 1, 1))
         self.assertEqual((d.Visible, self.path(sw)), (False, A))
+
+    def test_a_distance_that_needs_a_window_gets_one_for_the_call(self):
+        sw = self.sw(HIS)
+        end = hid.begin(sw, cast)
+        d = sw.OpenDoc6(TOP, 2, 1, "", 0, 0)[0]
+        self.assertEqual(d.ClosestDistance(1, 2)[0], 0.002)
+        self.assertEqual((d.Visible, self.path(sw)), (False, TOP))
+        end()
+        sw2 = self.sw()
+        hid.uninstall()
+        hid.install(self.mod, cast)
+        self.assertEqual(sw2._add(TOP, False).ClosestDistance(1, 2)[0], -1.0)      # outside a script: SolidWorks' own answer
 
     def test_an_assembly_is_changed_in_a_window_and_what_it_loads_is_ours(self):
         sw = self.sw()
@@ -266,6 +312,26 @@ class Hidden(Base):
         with self.assertRaisesRegex(RuntimeError, "activate"):
             d.ReplaceComponents2(B, "", False, 0, True)
         self.assertEqual(d.shots, [])
+
+    def test_a_sketch_is_opened_in_a_window_until_the_script_ends(self):
+        sw = self.sw(HIS)
+        for how in ("manager", "document", "helper"):
+            end = hid.begin(sw, cast)
+            d = sw.OpenDoc6(A, 1, 1, "", 0, 0)[0]
+            sm = self.mod.ISketchManager(d)
+            if how == "manager":
+                sm.InsertSketch(True)
+                self.assertEqual(sm.ActiveSketch, "sketch")
+            elif how == "document":
+                d.EditSketch()
+                self.assertEqual(d.shots, [True])
+            else:
+                self.assertEqual((hid.need_window(d), hid.need_window(d)), (True, False))
+            self.assertTrue(d.Visible, how)
+            end()
+            self.assertEqual((d.Visible, self.path(sw)), (False, A), how)
+        self.assertFalse(hid.need_window(d))                        # outside a script: nothing changes
+        self.assertFalse(d.Visible)
 
     def test_a_new_document_is_followed_when_it_gets_its_name(self):
         sw = self.sw()
@@ -425,8 +491,9 @@ class Server(Base):
         self.addCleanup(server._state.__setitem__, "mod", None)
         want = [(c, m) for c, ms in hid.RENAMERS.items() for m in ms] + [("IAssemblyDoc", "InterferenceDetectionManager")]
         want += [("IAssemblyDoc", m) for m in hid.ASM_EDIT]
+        want += [(c, m) for c, ms in hid.SKETCH_EDIT.items() for m in ms]
         want += [("ISldWorks", m) for ms in (hid.OPENERS, hid.CREATORS, hid.ACTIVATORS, hid.CLOSERS, ("DocumentVisible", "ActiveDoc"))
-                for m in ms] + [("IModelDoc2", "SaveBMP")]
+                for m in ms] + [("IModelDoc2", "SaveBMP"), ("IModelDoc2", "ClosestDistance")]
         self.assertEqual(sorted(hid.install(mod, cast)), sorted(want))
         self.assertIn("Visible", mod.IModelDoc2._prop_map_put_)
 

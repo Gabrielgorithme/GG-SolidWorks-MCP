@@ -13,11 +13,14 @@ During a script (fast=True):
   ActivateDoc*           shows the window: the script asked for one (dimensions, some sketch commands need it).
                          It is hidden again when the script ends. show(doc) keeps it.
   WINDOW members         (SaveBMP) get a window just for the call.
+  ClosestDistance        answers -1 until the assembly has had a window once: then it is asked again in one.
   InterferenceDetectionManager   is None without a window: the assembly gets one until the script ends
                          (interference() gives it back at once).
   ASM_EDIT members       (mates, adding, replacing, mirroring components) show the assembly until the script ends:
                          on 2026-12-24 SolidWorks died (sldasmu.dll) in ReplaceComponents2 on one without a window;
                          the same call with a window had passed. The files such a call loads count as the script's.
+  SKETCH_EDIT members    (opening a sketch) likewise: in a document without a window SolidWorks opens no sketch and
+                         says nothing. need_window(doc) does the same for a helper that knows its document.
   SaveAs*                a document saved under another name is followed under it.
   CloseDoc               also closes, if unchanged, the parts SolidWorks opened by itself with that document.
 
@@ -49,6 +52,9 @@ ASM_EDIT = ("AddComponent", "AddComponent2", "AddComponent4", "AddComponent5", "
             "DissolveSubAssembly", "ReorganizeComponents", "ReorderComponents", "MakeAssemblyFromSelectedComponents",
             "InsertNewPart", "InsertNewPart2", "InsertNewAssembly", "InsertNewVirtualPart", "InsertNewVirtualAssembly",
             "InsertDerivedPattern", "EditPart", "EditPart2", "EditAssembly")
+SKETCH_EDIT = {"IModelDoc2": ("EditSketch", "EditSketchOrSingleSketchFeature", "InsertSketch", "InsertSketch2",
+                              "Insert3DSketch", "Insert3DSketch2"),
+               "ISketchManager": ("InsertSketch", "Insert3DSketch")}
 RENAMERS = {"IModelDoc2": ("SaveAs", "SaveAs2", "SaveAs3", "SaveAs4", "SaveAsSilent"),
             "IModelDocExtension": ("SaveAs", "SaveAs2", "SaveAs3", "RenameDocument")}
 
@@ -74,10 +80,18 @@ def key(doc):
     return _norm(doc.GetPathName()) or doc.GetTitle()
 
 
+def _visible(d):
+    try:
+        return bool(d.Visible)
+    except Exception:  # noqa: BLE001 - closing
+        return False
+
+
 class _Run:
     def __init__(self, sw, cast):
         self.sw, self.cast = sw, cast
         self.opened, self.activated = [], []
+        self.windows = {k for k, d in open_keys(sw, cast).items() if _visible(d)}       # before the script
 
 
 # ---------------------------------------------------------------- what is open
@@ -232,6 +246,14 @@ def begin(sw, cast):
                     _push(sw, cast, k)
                 except Exception as e:  # noqa: BLE001
                     errs.append(f"hide {k}: {type(e).__name__}: {str(e)[:120]}")
+            for _ in range(5):      # hiding a window makes SolidWorks bring another one of ours forward: hide that too
+                up = [k for k, d in now.items() if k in ours and k not in run.windows and k not in _shown and _visible(d)]
+                for k in up:
+                    now[k].Visible = False
+                if not up:
+                    break
+            if run.activated and _front:
+                _push(sw, cast, _front[-1])
             left = [now[k].GetTitle() for k in dict.fromkeys(run.opened) if k in now]
             _ledger_update(sw, cast)
         except Exception as e:  # noqa: BLE001 - SolidWorks gone
@@ -386,11 +408,57 @@ def _windowed(orig):
     return method
 
 
+def _measuring(orig):
+    @functools.wraps(orig)
+    def method(self, *a, **k):
+        r = orig(self, *a, **k)
+        if _script is not None and enabled() and (_first(r) or 0) < 0 and not self.Visible:
+            with window(self):
+                r = orig(self, *a, **k)
+        return r
+    return method
+
+
 def _n_selected(run, d):
     try:
         return run.cast(d.SelectionManager, "ISelectionMgr").GetSelectedObjectCount2(-1)
     except Exception:  # noqa: BLE001
         return 0
+
+
+def need_window(doc):
+    """During a script: the document in a window, in front, until the script ends. Returns True if it had none."""
+    run = _script
+    if run is None or not enabled():
+        return False
+    d = run.cast(doc, "IModelDoc2")
+    if d.Visible:
+        return False
+    _show_until_end(d)
+    _installed["ActivateDoc3"](run.sw, d.GetTitle(), False, 1, 0)      # 1 = no rebuild
+    _push(run.sw, run.cast, key(d))
+    return True
+
+
+def _window_for(run, d, what):
+    """need_window for a call that works on the selection."""
+    n = _n_selected(run, d)
+    if need_window(d) and _n_selected(run, d) != n:
+        raise RuntimeError(f"{what}: the selection was lost when the document got its window. "
+                           "Call activate(d) first, then select, then call it again.")
+
+
+def _sketching(orig):
+    """Opening a sketch. A sketch manager does not tell its document: it is the one the scripts are working on."""
+    @functools.wraps(orig)
+    def method(self, *a, **k):
+        run = _script
+        if run is not None and enabled():
+            d = run.cast(self, "IModelDoc2") if hasattr(self, "GetPathName") else _front_doc(run.sw, run.cast)
+            if d is not None:
+                _window_for(run, d, orig.__name__)
+        return orig(self, *a, **k)
+    return method
 
 
 def _editing(orig):
@@ -400,15 +468,7 @@ def _editing(orig):
         run = _script
         if run is None or not enabled():
             return orig(self, *a, **k)
-        d = run.cast(self, "IModelDoc2")
-        if not d.Visible:
-            n = _n_selected(run, d)
-            _show_until_end(d)
-            _installed["ActivateDoc3"](run.sw, d.GetTitle(), False, 1, 0)      # 1 = no rebuild
-            _push(run.sw, run.cast, key(d))
-            if _n_selected(run, d) != n:
-                raise RuntimeError(f"{orig.__name__}: the selection was lost when the assembly got its window. "
-                                   "Call activate(d) first, then select, then call it again.")
+        _window_for(run, run.cast(self, "IModelDoc2"), orig.__name__)
         before = set(open_keys(run.sw, run.cast))
         try:
             return orig(self, *a, **k)
@@ -471,7 +531,9 @@ def install(mod, cast):
     todo = [("ISldWorks", m, w) for ms, w in ((OPENERS, _opening), (CREATORS, _creating), (ACTIVATORS, _activating),
                                               (CLOSERS, _closing), (("DocumentVisible",), _asking)) for m in ms]
     todo += [("IAssemblyDoc", m, _editing) for m in ASM_EDIT]
+    todo += [(c, m, _sketching) for c, ms in SKETCH_EDIT.items() for m in ms]
     todo += [(c, m, _windowed) for c, ms in WINDOW.items() for m in ms]
+    todo.append(("IModelDoc2", "ClosestDistance", _measuring))
     for cname, member, wrap in todo:
         c = getattr(mod, cname, None)
         orig = c.__dict__.get(member) if c is not None else None

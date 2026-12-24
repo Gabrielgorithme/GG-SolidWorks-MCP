@@ -36,6 +36,7 @@ _here = os.path.dirname(os.path.abspath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 import sw_guard  # noqa: E402
+import sw_hidden  # noqa: E402
 
 __all__ = ["sketch_quality", "sketch_quality_table", "sketch_from_intent", "sketch_edit", "sketch_ref", "globals_set", "fold_delete",
            "extrude_named", "revolve_named", "sweep_named", "fillet_named", "plane_named", "plane_facing",
@@ -524,6 +525,7 @@ class _Draw:
     def __init__(self, d, plane, edit=None):
         H = _H()
         self.d = d
+        sw_hidden.need_window(d)                            # no sketch opens in a document without one
         self.sm = _cast(d.SketchManager, "ISketchManager")
         self.ext = _cast(d.Extension, "IModelDocExtension")
         d.ClearSelection2(True)
