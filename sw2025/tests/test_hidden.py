@@ -69,6 +69,9 @@ def make_mod():
         def GraphicsRedraw2(self):
             assert self._visible
 
+        def GetType(self):
+            return 2 if self.path.lower().endswith("asm") else 1
+
         def SaveBMP(self, *_a):
             self.shots.append(self._visible)
             return self._visible
@@ -83,6 +86,7 @@ def make_mod():
 
         def ClosestDistance(self, _a, _b):
             self.had_window = getattr(self, "had_window", False) or self._visible
+            self.asked = getattr(self, "asked", 0) + 1
             return (0.002, (0, 0, 0), (0, 0, 0)) if self.had_window else (-1.0, None, None)
 
         def EditSketch(self):
@@ -107,6 +111,15 @@ def make_mod():
             if path == HIS:
                 raise FAULT
             return True
+
+    class IComponent2:
+        def __init__(self, asm, empty=False):
+            self.asm, self.empty, self.asked = asm, empty, 0
+
+        def GetBox(self, *_a):
+            self.asked += 1
+            self.asm.had_window = getattr(self.asm, "had_window", False) or self.asm._visible
+            return (0, 0, 0, 1, 1, 1) if self.asm.had_window and not self.empty else None
 
     class ISketchManager:
         def __init__(self, doc):
@@ -167,7 +180,8 @@ def make_mod():
             if d in self.order:
                 self.order.remove(d)
 
-    return types.SimpleNamespace(ISldWorks=ISldWorks, IModelDoc2=IModelDoc2, IAssemblyDoc=IAssemblyDoc, ISketchManager=ISketchManager)
+    return types.SimpleNamespace(ISldWorks=ISldWorks, IModelDoc2=IModelDoc2, IAssemblyDoc=IAssemblyDoc, ISketchManager=ISketchManager,
+                                 IComponent2=IComponent2)
 
 
 class Base(unittest.TestCase):
@@ -285,6 +299,12 @@ class Hidden(Base):
         d = sw.OpenDoc6(TOP, 2, 1, "", 0, 0)[0]
         self.assertEqual(d.ClosestDistance(1, 2)[0], 0.002)
         self.assertEqual((d.Visible, self.path(sw)), (False, TOP))
+        sw.CloseDoc("top.sldasm")
+        d = sw.OpenDoc6(TOP, 2, 1, "", 0, 0)[0]                      # opened again: no window yet
+        sw.OpenDoc6(A, 1, 1, "", 0, 0)                               # and it is not the last one opened
+        c, empty = self.mod.IComponent2(d), self.mod.IComponent2(d, empty=True)
+        self.assertEqual((c.GetBox(False, False), c.asked, d.Visible, self.path(sw)), ((0, 0, 0, 1, 1, 1), 2, False, A))
+        self.assertEqual((empty.GetBox(False, False), empty.asked), (None, 1))      # one window is enough: not one per part
         end()
         sw2 = self.sw()
         hid.uninstall()
@@ -493,7 +513,7 @@ class Server(Base):
         want += [("IAssemblyDoc", m) for m in hid.ASM_EDIT]
         want += [(c, m) for c, ms in hid.SKETCH_EDIT.items() for m in ms]
         want += [("ISldWorks", m) for ms in (hid.OPENERS, hid.CREATORS, hid.ACTIVATORS, hid.CLOSERS, ("DocumentVisible", "ActiveDoc"))
-                for m in ms] + [("IModelDoc2", "SaveBMP"), ("IModelDoc2", "ClosestDistance")]
+                for m in ms] + [("IModelDoc2", "SaveBMP"), ("IModelDoc2", "ClosestDistance"), ("IComponent2", "GetBox")]
         self.assertEqual(sorted(hid.install(mod, cast)), sorted(want))
         self.assertIn("Visible", mod.IModelDoc2._prop_map_put_)
 
