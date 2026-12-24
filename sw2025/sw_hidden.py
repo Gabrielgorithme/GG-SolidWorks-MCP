@@ -12,9 +12,11 @@ During a script (fast=True):
                          comes to the front (the user clicked it, a script activated it), that one wins.
   ActivateDoc*           shows the window: the script asked for one (dimensions, some sketch commands need it).
                          It is hidden again when the script ends. show(doc) keeps it.
-  WINDOW members         (SaveBMP) get a window just for the call.
-  ClosestDistance, IComponent2.GetBox   answer -1 / None until the assembly has had a window once: it then gets one
-                         for the call, and the call is made again.
+  WINDOW members         (SaveBMP) get a window just for the call; an assembly keeps it until the script ends. Hiding it
+                         earlier makes the components a script already holds answer None to GetBox (Winder,
+                         2026-12-24), so a search for neighbours would skip parts and say nothing. For the same
+                         reason: fetch components again in each script, don't keep them in `state`.
+  ClosestDistance        answers -1 until the assembly has had a window once: it gets one and is asked again.
   InterferenceDetectionManager   is None without a window: the assembly gets one until the script ends
                          (interference() gives it back at once).
   ASM_EDIT members       (mates, adding, replacing, mirroring components) show the assembly until the script ends:
@@ -65,7 +67,6 @@ _front = []          # keys of the documents scripts opened or activated, the cu
 _base = None         # SolidWorks' own active document when _front last changed; another one now: the user switched
 _asked = {}          # type -> False while a script itself holds DocumentVisible(False, type)
 _shown = set()       # keys kept visible on request (show)
-_seen = set()        # keys that have had a window since they were opened
 _with = {}           # key opened -> keys of the documents that came with it
 
 
@@ -245,7 +246,6 @@ def begin(sw, cast):
                 try:
                     if d.Visible:
                         d.Visible = False
-                    _push(sw, cast, k)
                 except Exception as e:  # noqa: BLE001
                     errs.append(f"hide {k}: {type(e).__name__}: {str(e)[:120]}")
             for _ in range(5):      # hiding a window makes SolidWorks bring another one of ours forward: hide that too
@@ -275,9 +275,11 @@ def window(doc):
         pass
     if not was:
         doc.Visible = True
-        _seen.add(key(doc))
         if _script is not None:
             _base = _real_key(_script.sw, _script.cast)
+            if doc.GetType() == ASSEMBLY:
+                _script.activated.append(key(doc))
+                was, base = True, _base                        # end() hides it
     try:
         yield doc
     finally:
@@ -292,7 +294,6 @@ def window(doc):
 def _show_until_end(doc):
     run, k = _script, key(doc)
     doc.Visible = True
-    _seen.add(k)
     run.activated.append(k)
     _push(run.sw, run.cast, k)
 
@@ -330,7 +331,6 @@ def _opening(orig):
         if doc is not None and not isinstance(doc, (bool, int)):
             d = run.cast(doc, "IModelDoc2")
             kk, new = key(d), [x for x in open_keys(self, run.cast) if x not in before]
-            _seen.difference_update(new)
             if kk in new:
                 run.opened.append(kk)
                 _with[kk] = [x for x in new if x != kk]
@@ -417,17 +417,9 @@ def _measuring(orig):
     @functools.wraps(orig)
     def method(self, *a, **k):
         r = orig(self, *a, **k)
-        if _script is None or not enabled() or (r is not None and not (orig.__name__ == "ClosestDistance" and _first(r) < 0)):
-            return r
-        # a component does not tell its assembly: one of those the scripts are working on
-        docs = [self] if hasattr(self, "GetPathName") and hasattr(self, "GetTitle") else \
-               [_script.cast(_script.sw.GetOpenDocumentByName(x), "IModelDoc2") for x in reversed(_front)]
-        for d in docs:
-            if d is not None and d.GetType() == ASSEMBLY and key(d) not in _seen and not d.Visible:
-                with window(d):
-                    r = orig(self, *a, **k)
-                if r is not None:
-                    break
+        if _script is not None and enabled() and (_first(r) or 0) < 0 and not self.Visible:
+            with window(self):
+                r = orig(self, *a, **k)
         return r
     return method
 
@@ -546,7 +538,7 @@ def install(mod, cast):
     todo += [("IAssemblyDoc", m, _editing) for m in ASM_EDIT]
     todo += [(c, m, _sketching) for c, ms in SKETCH_EDIT.items() for m in ms]
     todo += [(c, m, _windowed) for c, ms in WINDOW.items() for m in ms]
-    todo += [("IModelDoc2", "ClosestDistance", _measuring), ("IComponent2", "GetBox", _measuring)]
+    todo += [("IModelDoc2", "ClosestDistance", _measuring)]
     for cname, member, wrap in todo:
         c = getattr(mod, cname, None)
         orig = c.__dict__.get(member) if c is not None else None
@@ -613,6 +605,5 @@ def uninstall():
     _front.clear()
     _asked.clear()
     _shown.clear()
-    _seen.clear()
     _with.clear()
     _script = _base = None
