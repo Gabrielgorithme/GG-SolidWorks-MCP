@@ -81,6 +81,23 @@ def make_mod():
         def Boom(self):
             raise FAULT
 
+    class IAssemblyDoc(IModelDoc2):
+        selected, keeps_selection = 0, True
+
+        @property
+        def SelectionManager(self):
+            return self
+
+        def GetSelectedObjectCount2(self, _mark):
+            return self.selected if self.keeps_selection or not self._visible else 0
+
+        def ReplaceComponents2(self, path, *_a):
+            self.sw._add(path, False)
+            self.shots.append((self._visible, self.sw.order[:1] == [self]))
+            if path == HIS:
+                raise FAULT
+            return True
+
     class ISldWorks:
         def __init__(self, *visible):
             self.all, self.order, self.vis, self.pid, self.CommandInProgress = [], [], {1: True, 2: True, 3: True}, 42, False
@@ -88,7 +105,7 @@ def make_mod():
                 self._add(p, True)
 
         def _add(self, path, visible):
-            d = IModelDoc2(self, path, visible)
+            d = (IAssemblyDoc if path == TOP else IModelDoc2)(self, path, visible)
             self.all.append(d)
             if visible:
                 self.order.insert(0, d)
@@ -132,7 +149,7 @@ def make_mod():
             if d in self.order:
                 self.order.remove(d)
 
-    return types.SimpleNamespace(ISldWorks=ISldWorks, IModelDoc2=IModelDoc2)
+    return types.SimpleNamespace(ISldWorks=ISldWorks, IModelDoc2=IModelDoc2, IAssemblyDoc=IAssemblyDoc)
 
 
 class Base(unittest.TestCase):
@@ -227,6 +244,28 @@ class Hidden(Base):
         d = sw.OpenDoc6(A, 1, 1, "", 0, 0)[0]
         self.assertTrue(d.SaveBMP("x", 1, 1))
         self.assertEqual((d.Visible, self.path(sw)), (False, A))
+
+    def test_an_assembly_is_changed_in_a_window_and_what_it_loads_is_ours(self):
+        sw = self.sw()
+        end = hid.begin(sw, cast)
+        d = sw.OpenDoc6(TOP, 2, 1, "", 0, 0)[0]
+        d.selected = 1
+        self.assertTrue(d.ReplaceComponents2(B, "", False, 0, True))
+        self.assertEqual(d.shots, [(True, True)])
+        with self.assertRaises(com_error):                          # loaded by a call that failed: still ours
+            d.ReplaceComponents2(HIS, "", False, 0, True)
+        end()
+        self.assertEqual((d.Visible, self.path(sw)), (False, TOP))
+        self.assertEqual(hid.close_own(sw, cast)["not_ours"], [])
+
+    def test_an_assembly_that_loses_its_selection_with_the_window_is_not_changed(self):
+        sw = self.sw()
+        hid.begin(sw, cast)
+        d = sw.OpenDoc6(TOP, 2, 1, "", 0, 0)[0]
+        d.selected, d.keeps_selection = 1, False
+        with self.assertRaisesRegex(RuntimeError, "activate"):
+            d.ReplaceComponents2(B, "", False, 0, True)
+        self.assertEqual(d.shots, [])
 
     def test_a_new_document_is_followed_when_it_gets_its_name(self):
         sw = self.sw()
@@ -385,6 +424,7 @@ class Server(Base):
             self.skipTest(f"SolidWorks type library not available: {e}")
         self.addCleanup(server._state.__setitem__, "mod", None)
         want = [(c, m) for c, ms in hid.RENAMERS.items() for m in ms] + [("IAssemblyDoc", "InterferenceDetectionManager")]
+        want += [("IAssemblyDoc", m) for m in hid.ASM_EDIT]
         want += [("ISldWorks", m) for ms in (hid.OPENERS, hid.CREATORS, hid.ACTIVATORS, hid.CLOSERS, ("DocumentVisible", "ActiveDoc"))
                 for m in ms] + [("IModelDoc2", "SaveBMP")]
         self.assertEqual(sorted(hid.install(mod, cast)), sorted(want))

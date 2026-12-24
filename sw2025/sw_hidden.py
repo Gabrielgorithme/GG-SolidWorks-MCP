@@ -15,6 +15,9 @@ During a script (fast=True):
   WINDOW members         (SaveBMP) get a window just for the call.
   InterferenceDetectionManager   is None without a window: the assembly gets one until the script ends
                          (interference() gives it back at once).
+  ASM_EDIT members       (mates, adding, replacing, mirroring components) show the assembly until the script ends:
+                         on 2026-12-24 SolidWorks died (sldasmu.dll) in ReplaceComponents2 on one without a window;
+                         the same call with a window had passed. The files such a call loads count as the script's.
   SaveAs*                a document saved under another name is followed under it.
   CloseDoc               also closes, if unchanged, the parts SolidWorks opened by itself with that document.
 
@@ -38,6 +41,14 @@ CREATORS = ("NewDocument", "NewPart", "NewAssembly", "NewDrawing", "NewDrawing2"
 ACTIVATORS = ("ActivateDoc", "ActivateDoc2", "ActivateDoc3")
 CLOSERS = ("CloseDoc", "QuitDoc", "CloseAllDocuments")
 WINDOW = {"IModelDoc2": ("SaveBMP",)}
+ASM_EDIT = ("AddComponent", "AddComponent2", "AddComponent4", "AddComponent5", "AddComponents", "AddComponents3",
+            "AddMate", "AddMate2", "AddMate3", "AddMate4", "AddMate5", "AddConcentricMateWithTolerance", "AddDistanceMate",
+            "CreateMate", "EditMate", "EditMate2", "EditMate3", "EditMate4", "EditConcentricMate", "EditDistanceMate",
+            "ReplaceComponents", "ReplaceComponents2", "MirrorComponents", "MirrorComponents2", "MirrorComponents3",
+            "CopyWithMates", "CopyWithMates2", "ComponentReload", "ComponentReload2", "MakeIndependent",
+            "DissolveSubAssembly", "ReorganizeComponents", "ReorderComponents", "MakeAssemblyFromSelectedComponents",
+            "InsertNewPart", "InsertNewPart2", "InsertNewAssembly", "InsertNewVirtualPart", "InsertNewVirtualAssembly",
+            "InsertDerivedPattern", "EditPart", "EditPart2", "EditAssembly")
 RENAMERS = {"IModelDoc2": ("SaveAs", "SaveAs2", "SaveAs3", "SaveAs4", "SaveAsSilent"),
             "IModelDocExtension": ("SaveAs", "SaveAs2", "SaveAs3", "RenameDocument")}
 
@@ -375,6 +386,39 @@ def _windowed(orig):
     return method
 
 
+def _n_selected(run, d):
+    try:
+        return run.cast(d.SelectionManager, "ISelectionMgr").GetSelectedObjectCount2(-1)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _editing(orig):
+    """A change of an assembly: never without a window."""
+    @functools.wraps(orig)
+    def method(self, *a, **k):
+        run = _script
+        if run is None or not enabled():
+            return orig(self, *a, **k)
+        d = run.cast(self, "IModelDoc2")
+        if not d.Visible:
+            n = _n_selected(run, d)
+            _show_until_end(d)
+            _installed["ActivateDoc3"](run.sw, d.GetTitle(), False, 1, 0)      # 1 = no rebuild
+            _push(run.sw, run.cast, key(d))
+            if _n_selected(run, d) != n:
+                raise RuntimeError(f"{orig.__name__}: the selection was lost when the assembly got its window. "
+                                   "Call activate(d) first, then select, then call it again.")
+        before = set(open_keys(run.sw, run.cast))
+        try:
+            return orig(self, *a, **k)
+        finally:                                               # also after a fault: else they would pass for the user's
+            new = [x for x in open_keys(run.sw, run.cast) if x not in before]
+            if new:
+                _ledger_update(run.sw, run.cast, new)
+    return method
+
+
 def _renaming(orig):
     """First save of a new document, or save under another name: same document, other key."""
     @functools.wraps(orig)
@@ -426,6 +470,7 @@ def install(mod, cast):
     done, undo = [], []
     todo = [("ISldWorks", m, w) for ms, w in ((OPENERS, _opening), (CREATORS, _creating), (ACTIVATORS, _activating),
                                               (CLOSERS, _closing), (("DocumentVisible",), _asking)) for m in ms]
+    todo += [("IAssemblyDoc", m, _editing) for m in ASM_EDIT]
     todo += [(c, m, _windowed) for c, ms in WINDOW.items() for m in ms]
     for cname, member, wrap in todo:
         c = getattr(mod, cname, None)
