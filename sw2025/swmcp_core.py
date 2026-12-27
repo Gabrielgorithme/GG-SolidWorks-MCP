@@ -235,7 +235,9 @@ def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
     if any(c in full for c in SW_GONE_CODES) or any(t in low for t in SW_GONE_TEXT):
         err.update(kind="sw_gone", hint="SolidWorks crashed, hung or is not running. Do not retry the "
                    "script. Call sw_ping; if it says sw_not_running, stop and report (the orchestrator or "
-                   "a person restarts SolidWorks; never start a second copy).")
+                   "a person restarts SolidWorks; never start a second copy). When it is back, do not repeat the call "
+                   "that crashed: see 'Known to crash it' in the solidworks-2025-mcp skill for another way, and "
+                   "report the call and the document so that the list gets its line.")
         return err
     # 2. write guard (sw_guard): read-only server or denied path
     if exc_type == "ReadOnlyError" or "is read-only (SWMCP_READONLY)" in msg:

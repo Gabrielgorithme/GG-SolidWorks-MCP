@@ -34,6 +34,20 @@ Server: `GG-SolidWorks-MCP\sw2025\server.py` (pywin32, early binding on sldworks
 - **`error.kind = "restart_needed"`**: SolidWorks crashed inside a call and caught it ("The server threw an exception"); five of six such processes died later. Nothing is saved or run any more. Send `close_own()` (or `close_own(discard=True)`) as the whole script, stop, report it. Do not restart it yourself.
 - Closing one document and then activating or opening another is fine (66 of 69 times), and so is a SolidWorks open for many hours: neither causes the crashes. Don't add waits or restarts for them.
 
+### Known to crash it (add a line when you find a new one; say how often it happened)
+| Call | Seen | Do instead |
+|---|---|---|
+| STL export of a lofted part with a very fine setting (0.004 mm, 5 deg) | 2 of 2 on one part, 2026-12-27, the second on the saved file (`sldstlu.dll+ea01f`) | STEP of the saved file (`export_step`), meshed outside SolidWorks (gmsh). Do not retry the STL |
+| Closing a new part that was never saved | once, 2026-12-27 (`ucrtbase.dll`) | save it under its name first |
+| A loop over every face of a big body (surface, area, box per face) | once, one plate, 2026-12-01 | read the faces next to known edges, or work on a STEP |
+| Many failed fillet rebuilds in a row (`fillet_reapply` edge by edge) | once, 2026-12-22 | stop after two failures, correct the sketch |
+| Interference on the full assembly, several runs in a row | a few, no proof it is the cause (470 of 471 calls went well) | save first, `clearance(asm, a, b)` when a yes or no is enough |
+| Deleting model dimensions from an old drawing | once, 2026-12-04 | build a fresh sheet |
+| A Parallel mate inside a flexible subassembly (solver loop) | once, 2026-12-03 | mate to the part's own pivot; stop a solve over 60 s |
+| `ShowNamedView2` or zoom with `fast=False` (hang) | once | `sw_screenshot` |
+
+**Order that loses nothing:** edit, rebuild, `save_verified`, then exports and checks in a separate script. Never repeat the call that crashed: use another way, and report the call, the document and the module name (Windows event 1000).
+
 ## sw_run_script essentials
 - Globals: `swApp` (ISldWorks), `active_doc()`, `as_specific(doc)` (IPartDoc / IAssemblyDoc, only for their own methods; GetTitle and SaveAs3 are on `active_doc()`), `cast(obj,"IFeature")`, `C` (swconst), `VARIANT`, `pythoncom`, `state` (dict), `json`, `time`.
 - Toolbox first (cad_tools.py): `comp`/`comps`, `feature(doc, name)`, `dim`/`set_dim`, `mass`, `bodies`, `clearance(s)`, `interference`, `sweep` (always restores), `rotate_about`, `reload`, `rename`, `dialogs`/`quiet`, `report`, `save_verified`.
