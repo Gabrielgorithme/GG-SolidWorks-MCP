@@ -49,7 +49,6 @@ print(save_verified(d))                      # save BEFORE any export or check o
 ```
 
 - **Order that loses nothing:** edit, rebuild, `save_verified`, then exports, interference and pictures in a separate script. A new part gets its name on disk before its window is closed.
-
 - `backup_zip` does not test the archive: run `zipfile.ZipFile(z).testzip()` on it (None = good). Structural changes are mates, references and file moves.
 - **On an assembly use `EditRebuild3`, never `ForceRebuild3`**: it re-solves under-defined mechanisms in flexible subassemblies and moves them. If something moved, `swApp.CloseAllDocuments(True)` and reopen: the saved positions come back. That call drops every unsaved change, his included, so check `docs()` for modified documents first.
 - `snapshot_all` and `asm_check` switch configurations, and `part_check` rebuilds, so all three can mark the document as modified. When only reading, use `part_check(d, rebuild=False)`.
@@ -61,9 +60,8 @@ print(save_verified(d))                      # save BEFORE any export or check o
 
 **Calls and results**
 - On `ok: false`, read `error.hint` and `error.signature` before retrying. Don't resend a near-copy of the same script.
-- After about 50 s a call comes back `state: "running"`: make ONE `sw_job_result(job_id, wait_s=...)` call, don't poll. A result is given once. Keep `wait_s` under about 80 s: the bridge to the PC gives up somewhere between 80 and 140 s, and `sw_job_result(0)` then lists what is still running.
+- After about 50 s a call comes back `state: "running"`: make ONE `sw_job_result(job_id, wait_s=...)` call, don't poll. A result is given once. From the cloud, keep `wait_s` under about 80 s: the bridge to the PC gives up somewhere between 80 and 140 s, and `sw_job_result(0)` then lists what is still running.
 - The `state` dict survives between calls and jobs, not a server restart. Write anything important to a JSON file on his disk (`%TEMP%`). Python runs on his Windows PC, so `os`, `shutil` and `zipfile` act on his disk.
-
 - `read_only_server` and `denied_path` errors are guards he set. Don't work around them with `os` or `shutil`.
 
 **Signatures**
