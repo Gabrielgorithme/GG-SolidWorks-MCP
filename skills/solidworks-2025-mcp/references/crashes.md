@@ -1,0 +1,29 @@
+# What crashes SolidWorks, and what to do instead
+
+## Known to crash or freeze it
+Add a line for a new cause: the call, how often, the document, the module (Windows event 1000 for SLDWORKS). Correct a count when it happens again.
+
+| Call | Seen | Do instead |
+|---|---|---|
+| STL export of a lofted part, very fine setting (0.004 mm, 5 deg) | 2 of 2 on one part, 2026-12-27, the second on the saved file (`sldstlu.dll+ea01f`) | `export_step` of the saved file, meshed outside SolidWorks (gmsh). Do not retry the STL |
+| Closing a new part that was never saved | once, 2026-12-27 (`ucrtbase.dll`) | save it under its name first |
+| A loop over every face of a big body (surface, area, box per face) | once, one plate, 2026-12-01 | read the faces next to known edges, or work on a STEP |
+| Opening a big assembly in a visible window | 3 times, 22 to 24 December | leave the hidden opening on (the default) |
+| Many failed fillet rebuilds in a row (`fillet_reapply` edge by edge) | once, 2026-12-22 | stop after two failures and correct the sketch |
+| `interference()` on the full assembly, several in a row | a few crashes near it, no proof: 470 of 471 calls went well | save first, `clearance(asm, a, b)` for a yes or no |
+| Replacing a component in an assembly without a window | once, 2026-12-24 | `activate(asm)` first |
+| Display-state colours (`AddDisplayStateSpecificRenderMaterial`) | once, 2026-12-23 | `comp.MaterialPropertyValues`, in materials-and-colours.md |
+| Deleting model dimensions from an old drawing | once, 2026-12-04 | build a fresh sheet |
+| A Parallel mate inside a flexible subassembly (endless solve) | once, 2026-12-03 | mate to the part's own pivot; stop a solve over 60 s |
+| `ShowNamedView2` or zoom with `fast=False` (hang) | once | `sw_screenshot` |
+
+## After a crash
+1. Never send the same script again, and never start a second SolidWorks while `SLDWORKS.exe` still exists.
+2. From the cloud: tell Gabriel. A PX2 worker: the run's watchdog restarts SolidWorks, usually within a minute; check with `sw_ping`.
+3. Read back from disk what the last script changed. Whatever was not saved is lost: apply it again, save, and only then go on.
+4. Do the step another way, and add the line above.
+
+`error.kind = "restart_needed"` ("The server threw an exception"): SolidWorks survived a fault inside. Five of six such processes died later. Nothing is saved or run any more: send `close_own()` (or `close_own(discard=True)`) as the whole script, stop and report.
+
+## What is not the cause (study of 14 crashes, 21 to 24 December 2026)
+There was no single cause. Closing one document and opening another is fine (66 of 69 times), and so is a SolidWorks open for many hours. Don't add waits or restarts for them.

@@ -1274,10 +1274,18 @@ def _pt_mm(p):
 
 
 def comps(asm=None, pattern=None, top_only=False, resolved_only=False):
-    """Components of the active (or given) assembly whose Name2 matches the regex
-    `pattern` (case-insensitive, searched anywhere; None = all). [IComponent2]"""
+    """Components of the active (or given) assembly whose Name2 matches `pattern`, a regex
+    or a glob like "Bolt*" (case-insensitive, searched anywhere; None or "*" = all):
+    comps("Bolt"), comps(asm, "Bolt"), comps("*"). [IComponent2]"""
+    if isinstance(asm, str):            # comps("Bolt"): the usual way to call it (21 failures, 12-22..12-27)
+        asm, pattern = (pattern if pattern is not None and not isinstance(pattern, str) else None), asm
     H = _H()
-    rx = re.compile(pattern, re.I) if pattern else None
+    rx = None
+    if pattern and pattern != "*":
+        try:
+            rx = re.compile(pattern, re.I)
+        except re.error:                # a glob that is no regex: "*rigger*"
+            rx = re.compile(".*".join(re.escape(x) for x in pattern.split("*")), re.I)
     out = []
     for c in H.components(asm, top_only):
         if rx and not rx.search(c.Name2 or ""):

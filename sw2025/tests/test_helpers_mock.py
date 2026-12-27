@@ -130,6 +130,13 @@ class Helpers(unittest.TestCase):
     def test_comps_pattern(self):
         self.assertEqual(len(ct.comps(None, r"frontlock")), 2)
 
+    def test_comps_takes_the_name_alone_and_globs(self):
+        self.assertEqual(len(ct.comps("frontlock")), 2)
+        self.assertEqual(len(ct.comps("*")), len(self.comps))
+        self.assertEqual(len(ct.comps("*rontlock*")), 2)
+        self.assertEqual(len(ct.comps(pattern="Tensioner")), 1)
+        self.assertEqual(ct.comps("nothing like it"), [])
+
     def test_interference_done_and_cleared_even_on_error(self):
         r = ct.interference(None, "Tensioner-1", ["Cam-1"])
         self.assertEqual(r["hits"], [{"a": "A-1", "b": "B-1", "volume_mm3": 2.0}])
