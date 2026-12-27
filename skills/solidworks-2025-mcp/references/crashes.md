@@ -6,6 +6,11 @@ Add a line for a new cause: the call, how often, the document, the module (Windo
 | Call | Seen | Do instead |
 |---|---|---|
 | STL export of a lofted part, very fine setting (0.004 mm, 5 deg) | 2 of 2 on one part, 2026-12-27, the second on the saved file (`sldstlu.dll+ea01f`) | `export_step` of the saved file, meshed outside SolidWorks (gmsh). Do not retry the STL |
+| `ViewZoomToSelection` with an instance of an edited component mirror selected | once, 2026-12-27 | `ViewZoomtofit2`, crop the picture |
+| `ModifyDefinition` of a component mirror whose seed list still names a component an earlier edit removed (a pattern made shorter) | once, 2026-12-27 | edit the mirror first, then the pattern: the same two edits then went through |
+| Reading every mate (`mates()`, `IMate2`) of an assembly open in a window, after edits or a configuration change | 2 times, 2026-12-27; the same read without a window was fine 10 times, and 10 to 20 times faster | open hidden for reading, a window only for pictures. For names, suppression and errors walk the MateGroup features |
+| Closing without saving after trial edits of component mirrors in a window | once, 2026-12-27, cause not proven | one trial per copy, nothing else open |
+| PX2 in a window: handle configuration switched, two 3200 x 2000 `SaveBMP`, then the next call | once, 2026-12-27, cause not proven (3.1 GB private memory, 9200 handles) | one state per opening; take the pictures last, save nothing after |
 | Closing a new part that was never saved | once, 2026-12-27 (`ucrtbase.dll`) | save it under its name first |
 | A loop over every face of a big body (surface, area, box per face) | once, one plate, 2026-12-01 | read the faces next to known edges, or work on a STEP |
 | Opening a big assembly in a visible window | 3 times, 22 to 24 December | leave the hidden opening on (the default) |

@@ -60,6 +60,7 @@ Select the instances from the top assembly (`comp.Select4(append, None, False)`)
 - Mirrored subassembly files get the source's pattern and mirror instances as plain, unmated parts.
 - Mirror-component instances whose seed is suppressed float silently.
 - Copies that are not opposite-hand keep the orientation chosen when they were created. When the source part's frame changes they can end up reversed. Fix: suppress them and add real instances mated like the source.
+- **Editing a component mirror:** `AccessSelections`, `ModifyDefinition`, then always `g.ReleaseSelectionAccess()` on the same `g`. Without the release the mirrored parts are never drawn again, also after save and reopen, while `Visible`, `IsHidden`, boxes, places and errors all look right (A. Riser, 22 parts, 26 December 2026). A file saved like that was not cured by any show, rebuild or redefine call: go back to the last version that draws and repeat the edit. Check after such an edit: `len(asm.GetVisibleComponentsInView())` in a window (31 broken, 48 right), or a brightened top view, since black limbs hide on the dark background.
 - A mirror component feature rebuilds the mirrored file's mates on every open, so a repair inside that file doesn't last. `IAssemblyDoc.DissolveComponentPattern` turns the copy into an ordinary assembly with its own mates (done on PX2, 2026-12-05).
 
 ## What the API can't do
