@@ -10,6 +10,7 @@ Add a line for a new cause: the call, how often, the document, the module (Windo
 | A loop over every face of a big body (surface, area, box per face) | once, one plate, 2026-12-01 | read the faces next to known edges, or work on a STEP |
 | Opening a big assembly in a visible window | 3 times, 22 to 24 December | leave the hidden opening on (the default) |
 | Many failed fillet rebuilds in a row (`fillet_reapply` edge by edge) | once, 2026-12-22 | stop after two failures and correct the sketch |
+| Variable fillet from a script (`FeatureFillet3`) with guessed control-point arrays, made and deleted six times in a row | once, 2026-12-27, on the sixth | corner radii only: SolidWorks ignored the control points anyway (0 made). For a radius in the middle of an edge, split the face there (`InsertSplitLineProject`) and give that corner its radius |
 | `interference()` on the full assembly, several in a row | a few crashes near it, no proof: 470 of 471 calls went well | save first, `clearance(asm, a, b)` for a yes or no |
 | Replacing a component in an assembly without a window | once, 2026-12-24 | `activate(asm)` first |
 | Display-state colours (`AddDisplayStateSpecificRenderMaterial`) | once, 2026-12-23 | `comp.MaterialPropertyValues`, in materials-and-colours.md |
