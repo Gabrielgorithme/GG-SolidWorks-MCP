@@ -802,6 +802,8 @@ HELPERS FIRST (all preloaded, units in key suffixes: _mm, _mm3, _g, _deg):
   open_doc, opened(path), activate, close_doc, reload(doc), rename(doc, f, new), quiet(), dialogs()
   close_own() closes what scripts opened; show(doc) leaves a document in a window for the user
   save_verified(doc) (only after a backup; never save without the user's agreement), export_step
+  ref = watch_places(asm, names) before an edit, save_watched(asm, names, ref) to save: raises if a named
+  part jumped in any configuration (assemblies whose mates have several solutions, e.g. angle mates)
   report(obj) prints one compact JSON line. Sketches: sketch_* (docs/SKETCH_METHOD.md).
 Globals: swApp, active_doc(), as_specific(d), cast(obj,"IFeature"), C (swconst), enum_name, VARIANT,
 pythoncom, state (dict kept between calls; the namespace itself is fresh each call), json, math, os, re, time.

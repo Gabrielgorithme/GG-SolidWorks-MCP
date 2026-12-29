@@ -4,7 +4,7 @@ Server-side write guard: read-only mode and a deny-path list.
   SWMCP_READONLY=1 (or the start flag --readonly)
       Every SolidWorks save, save-as, export and document copy or move call is refused
       (PermissionError with a clear message), and so are the toolbox helpers that
-      change or write a model (save_verified, save_dirty, export_step, set_dim, rename,
+      change or write a model (save_verified, save_watched, save_dirty, export_step, set_dim, rename,
       fillet_reapply, sketch_define, sketch_spline_redraw, sketch_delete_unused,
       backup_zip). open_doc opens read-only. Measuring, reading back and studies that
       restore what they move (sweep) still work; nothing can be written to a CAD file.

@@ -48,6 +48,7 @@ __all__ = [
     # session
     "open_doc", "opened", "open_windows", "activate", "close_doc", "close_own", "show", "feature", "ftype", "body_list",
     "dim_input_off", "quiet", "dialogs", "rebuild", "copy_to_scratch", "backup_zip", "save_verified", "timed_log",
+    "watch_places", "places_moved", "save_watched", "PlaceMoved",
     # checks
     "part_check", "asm_check", "snapshot_all", "nothing_moved",
     # inventory and manufacturability
@@ -452,6 +453,93 @@ def save_verified(doc):
     m1 = os.path.getmtime(path) if path and os.path.exists(path) else None
     return {"ok": bool(ok) and not err, "errors": err, "warnings": warn,
             "mtime_changed": m0 != m1, "dirty": bool(d.GetSaveFlag())}
+
+
+class PlaceMoved(RuntimeError):
+    """A watched component is not where it was (save_watched)."""
+
+
+@_logged
+def watch_places(asm=None, names=()):
+    """Places of the named components in every configuration: {config: {Name2: 12 floats}}.
+    names as in comp(). Rebuilds with EditRebuild3 (snapshot_all uses ForceRebuild3, which can
+    itself move an under-defined mechanism). LookupError if one is missing or suppressed in a
+    configuration. The configuration that was active is active again at the end."""
+    H = _H()
+    _a, d = H._asm(asm)
+    names = [names] if isinstance(names, str) else list(names)
+    if not names:
+        raise ValueError("watch_places: name the components to watch, e.g. ['Arm-1', 'Sub-1/Lever-1']")
+    names = [comp(d, n).Name2 for n in names]
+
+    def active():
+        return _cast(d.GetActiveConfiguration(), "IConfiguration").Name
+
+    def go(cfg):
+        if active() != cfg:
+            d.ShowConfiguration2(cfg)
+            d.EditRebuild3()
+            if active() != cfg:
+                raise RuntimeError(f"configuration '{cfg}' could not be activated (active: '{active()}')")
+
+    cur, out = active(), {}
+    try:
+        for cfg in [cur, *(n for n in d.GetConfigurationNames() if n != cur)]:
+            go(cfg)
+            out[cfg] = {c.Name2: tuple(float(v) for v in _transform(c)[:12])
+                        for c in H.components(d) if c.Name2 in names and c.GetSuppression2() != 0}
+            missing = [n for n in names if n not in out[cfg]]
+            if missing:
+                raise LookupError(f"configuration '{cfg}': watched component missing or suppressed: {missing}")
+    finally:
+        go(cur)
+    return out
+
+
+def places_moved(before, after, tol_mm=1e-3, tol_deg=1e-3):
+    """Compare two watch_places() results: one line per component that stands elsewhere, with the
+    distance and the turn. [] = nothing moved. NaN, and anything in only one reading, count as moved."""
+    out = [f"configuration '{c}': only in one of the two readings" for c in sorted(set(before) ^ set(after))]
+    for cfg in sorted(set(before) & set(after)):
+        b, a = before[cfg], after[cfg]
+        for n in sorted(set(b) | set(a)):
+            if n not in b or n not in a:
+                out.append(f"{cfg}, {n}: only in one of the two readings")
+                continue
+            mm = math.dist(b[n][9:12], a[n][9:12]) * 1e3
+            half = math.sqrt(sum((p - q) ** 2 for p, q in zip(b[n][:9], a[n][:9])) / 8)  # sin(turn / 2)
+            deg = math.degrees(2 * math.asin(min(half, 1.0)))
+            if not (mm <= tol_mm and deg <= tol_deg):  # written so that a NaN counts as moved
+                out.append(f"{cfg}, {n}: {mm:.4f} mm, {deg:.4f} deg")
+    return out
+
+
+@_logged
+def save_watched(doc, names, ref=None, tol_mm=1e-3, tol_deg=1e-3):
+    """save_verified for an assembly whose mates have more than one solution (angle mates, ...):
+    a rebuild, a configuration change or the save can jump a part to another one without any error.
+        ref = watch_places(asm, names)      # BEFORE the first edit; again after a move that is meant
+        ... edit ...
+        save_watched(asm, names, ref)
+    Raises PlaceMoved before writing ("NOT SAVED") if a component left ref in any configuration, and
+    after writing ("SAVED, BUT") if the save moved one: put the backup back. Without ref only the save
+    itself is watched. Returns save_verified's dict (its `dirty` is read right after the save: the
+    check that follows switches configurations and can mark the document modified) + watched."""
+    sw_guard.check_model_write(_cast(doc, "IModelDoc2").GetPathName(), "save_watched")
+    before = watch_places(doc, names)
+    bad = places_moved(ref, before, tol_mm, tol_deg) if ref is not None else []
+    if bad:
+        raise PlaceMoved("NOT SAVED, a watched component is not where it was: " + "; ".join(bad))
+    r = save_verified(doc)
+    if not r["ok"]:
+        raise RuntimeError(f"save failed: {r}")
+    try:
+        bad = places_moved(before, watch_places(doc, names), tol_mm, tol_deg)
+    except Exception as ex:
+        raise PlaceMoved(f"SAVED, BUT the places could not be read again, check the file: {ex}") from ex
+    if bad:
+        raise PlaceMoved("SAVED, BUT a watched component moved, put the file back from the backup: " + "; ".join(bad))
+    return {**r, "watched": {"components": list(next(iter(before.values()))), "configs": list(before)}}
 
 
 # ================================================================ geometry
