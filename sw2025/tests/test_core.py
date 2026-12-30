@@ -140,6 +140,64 @@ class Classify(unittest.TestCase):
         self.assertEqual(core.script_line(t, "C:\\s\\job.py"), 7)
 
 
+class RunFromFile(unittest.TestCase):
+    """A script that runs a file: the error is about the line in that file, not the exec() that ran it."""
+    CODE = "exec(open(p).read())\n"
+
+    def frames(self, name, text, *more):
+        return "\n".join(["Traceback (most recent call last):", '  File "X:\\mcp\\sw2025\\server.py", line 546, in _run_script',
+                          '    exec(compile(code, filename, "exec"), ns)', '  File "<sw_script>", line 1, in <module>',
+                          f'  File "{name}", line 45, in <module>'] + ([f"    {text}"] if text else []) + list(more) + ["boom"])
+
+    def test_named_file(self):
+        t = self.frames("X:\\jobs\\part.py", "f = d.InsertThing(1, 2)", '  File "X:\\venv\\gen_py\\sw.py", line 9, in InsertThing',
+                        "    return self._oleobj_.InvokeTypes(1)")
+        e = core.classify("com_error", "(-2147352571, 'Type mismatch.', None, 1)", t, self.CODE,
+                          signatures=lambda n: "InsertThing(a, b, c)" if n == "InsertThing" else None)
+        self.assertEqual((e["line"], e["at"], e["code"]), (1, "part.py:45", "f = d.InsertThing(1, 2)"))
+        self.assertEqual(e["signature"], "InsertThing(a, b, c)")
+        s = core.short_traceback(t)
+        self.assertIn("part.py:45", s)
+        self.assertNotIn("sw.py", s)
+        self.assertNotIn("server.py", s)
+
+    def test_exec_of_text(self):
+        t = self.frames("<string>", "")
+        e = core.classify("IndexError", "list index out of range", t, self.CODE)
+        self.assertEqual((e["at"], e["code"]), ("<string>:45", "exec(open(p).read())"))
+        self.assertIn("line 45", e["hint"])
+        self.assertIn("compile(", e["hint"])
+        self.assertIn("<string>:45", core.short_traceback(t))
+
+    def test_function_of_the_script_called_from_the_file(self):
+        t = self.frames("X:\\jobs\\part.py", "go()", '  File "<sw_script>", line 2, in go')
+        e = core.classify("IndexError", "list index out of range", t, "exec(x)\n  a[3]\n")
+        self.assertEqual((e["line"], e["code"], e.get("at")), (2, "a[3]", None))
+
+    def test_plain_script_has_no_inner_line(self):
+        self.assertNotIn("at", core.classify("IndexError", "x", tb(1, "x"), "a[3]\n"))
+
+
+class WrongObject(unittest.TestCase):
+    def test_dim_result_is_a_dict(self):
+        msg = "'dict' object has no attribute 'SystemValue'"
+        e = core.classify("AttributeError", msg, tb(1, msg), "print(dim(d, 'A@B').SystemValue)\n")
+        self.assertIn("value_mm", e["hint"])
+        self.assertNotIn("sw_api_lookup", e["hint"])
+
+    def test_feature_returns_none(self):
+        msg = "'NoneType' object has no attribute 'Select2'"
+        e = core.classify("AttributeError", msg, tb(1, msg), "feature(d, 'x').Select2(False, 0)\n")
+        self.assertEqual(e["kind"], "none_result")
+        self.assertIn("feature(d, name) returns None", e["hint"])
+
+    def test_same_title(self):
+        msg = "OpenDoc6 failed for A.SLDPRT: error 65536 (swFileWithSameTitleAlreadyOpen), warning 0"
+        e = core.classify("RuntimeError", msg, tb(1, msg), "d = open_doc(p)\n")
+        self.assertEqual(e["kind"], "same_title_open")
+        self.assertIn("close_own()", e["hint"])
+
+
 class Text(unittest.TestCase):
     def test_short_traceback_drops_server_frames(self):
         t = tb(2, "AttributeError: boom", extra_frame="X:\\venv\\win32com\\client\\dynamic.py")

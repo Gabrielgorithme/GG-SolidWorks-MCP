@@ -167,9 +167,36 @@ def script_line(tb_text, filename="<sw_script>"):
     return lines[-1] if lines else None
 
 
-def short_traceback(tb_text, filename="<sw_script>", keep_helpers=("sw_helpers.py", "cad_tools.py")):
+_OWN_MODULES = {"server.py", "swmcp_core.py", "sw_helpers.py", "cad_tools.py", "sketch_intent.py", "sw_calllog.py",
+                "sw_fault.py", "sw_guard.py", "sw_hidden.py", "sw_nodraw.py", "sw_types.py"}
+_LIBRARY = re.compile(r"[\\/](site-packages|gen_py|win32com|lib)[\\/]|^<frozen", re.I)
+
+
+def _agent_file(f, filename):
+    """True for a file the script itself runs or imports: not the script, the server, the toolbox or a library."""
+    return f not in (filename, "<sw_script>") and os.path.basename(f) not in _OWN_MODULES and not _LIBRARY.search(f)
+
+
+def inner_line(tb_text, filename="<sw_script>"):
+    """(file, line, text) of the last frame inside a file the script ran with exec() or imported, else None.
+    text is "" when Python could not know the file: exec(open(p).read()) gives '<string>'."""
+    lines, hit, inside = (tb_text or "").splitlines(), None, False
+    for i, ln in enumerate(lines):
+        m = _SCRIPT_FRAME.search(ln)
+        if m and _agent_file(m.group(1), filename):
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            text = nxt.strip() if nxt.startswith("    ") and not _SCRIPT_FRAME.search(nxt) else ""
+            hit = (m.group(1), int(m.group(2)), text)
+        elif m and m.group(1) in (filename, "<sw_script>"):
+            hit, inside = None, True  # a function of the script itself, called from the file: that line is the one
+        elif m and _LIBRARY.search(m.group(1)) and inside:
+            break  # inside pywin32 or Python: nothing below is the agent's
+    return hit
+
+
+def short_traceback(tb_text, filename="<sw_script>", keep_helpers=("sw_helpers.py", "cad_tools.py", "sketch_intent.py")):
     """The traceback without server, pywin32 and gen_py frames: the script's frames,
-    the toolbox frames and the exception line."""
+    those of files it runs, the toolbox frames and the exception line."""
     out = []
     lines = (tb_text or "").splitlines()
     i = 0
@@ -178,7 +205,7 @@ def short_traceback(tb_text, filename="<sw_script>", keep_helpers=("sw_helpers.p
         m = _SCRIPT_FRAME.search(ln)
         if m:
             f = m.group(1)
-            keep = f in (filename, "<sw_script>") or os.path.basename(f) in keep_helpers
+            keep = f in (filename, "<sw_script>") or os.path.basename(f) in keep_helpers or _agent_file(f, filename)
             if keep:
                 out.append(f"{os.path.basename(f) if f not in ('<sw_script>',) else f}:{m.group(2)} in {m.group(3)}")
                 if i + 1 < len(lines) and not _SCRIPT_FRAME.search(lines[i + 1]) and lines[i + 1].startswith("    "):
@@ -204,6 +231,19 @@ def _called_methods(line):
 
 def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
              signatures=None, members=None):
+    """The envelope's error (see _classify); for a script that ran a file with exec(open(p).read()),
+    whose lines Python cannot quote, the hint also says how to see the failing line."""
+    err = _classify(exc_type, message, tb_text, code, filename, signatures, members)
+    inner = inner_line(tb_text, filename)
+    if inner and inner[0] == "<string>" and not inner[2] and err["kind"] != "sw_gone":
+        err["hint"] = (err["hint"] or "") + (
+            f" It failed at line {inner[1]} of the text run by exec(). To have that line quoted: sw_run_script(path=...), or "
+            "exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), globals()).")
+    return err
+
+
+def _classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
+              signatures=None, members=None):
     """Turn an exception into {kind, type, line, code, message, hint, signature, helper}.
 
     signatures(method_name) -> str | None : signature(s) of that member in the type library
@@ -216,8 +256,13 @@ def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
     low = full.lower()
     line = script_line(tb, filename)
     src = code_line(code, line)
+    inner = inner_line(tb, filename)
+    if inner and inner[2]:
+        src = inner[2]  # the real line, not the exec() that ran its file
     err = {"kind": "script_error", "type": exc_type, "line": line, "code": src or None,
            "message": msg[:500], "hint": None, "signature": None}
+    if inner:
+        err["at"] = f"{os.path.basename(inner[0])}:{inner[1]}"
 
     def sig_for(names):
         if not signatures:
@@ -257,6 +302,13 @@ def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
     if exc_type in ("LookupError", "KeyError") and ("closest" in low or "not found" in low):
         err.update(kind="not_found", hint=msg[:400])
         return err
+    # 3b. two files with one title cannot be open together
+    if "swFileWithSameTitleAlreadyOpen" in msg or "error 65536" in msg:
+        err.update(kind="same_title_open", hint="SolidWorks holds one document per file name, whatever the folder, "
+                   "also one an open assembly loaded. docs() lists them. Close it if a script opened it "
+                   "(close_own(), or the assembly that loaded it), never the user's; or open a copy under another "
+                   "file name.")
+        return err
     # 4. wrong API name
     m = re.search(r"'(?:<win32com\.gen_py\.[^']*?\.)?(\w+)(?: instance at 0x[0-9a-f]+>)?' object has no attribute '(\w+)'", msg)
     if exc_type == "AttributeError" and m:
@@ -264,12 +316,18 @@ def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
         if owner == "NoneType":
             err.update(kind="none_result", hint=f"The object before .{name} is None: an API call returned "
                        "nothing (name, selection, configuration or document not found, or the component is "
-                       "suppressed / lightweight). Print it before use. comp(), feature() and dim() raise "
-                       "with the closest names instead of returning None.")
+                       "suppressed / lightweight), or a create call was refused. Print it before use. "
+                       "feature(d, name) returns None when the name is not in the tree (also when it went with "
+                       "a deleted parent): test it, names are in [f.Name for f in features(d, sub=True)]. "
+                       "comp() and dim() raise with the closest names.")
         elif owner == "tuple":
             err.update(kind="tuple_result", hint="This call returned a tuple (value, then out-parameters), not "
                        "an object: unpack it, r = ...; obj = r[0]. GetBodies3 -> bodies(comp); ActivateDoc3 -> "
                        "activate(title); OpenDoc6 -> open_doc(path); ClosestDistance -> clearance().")
+        elif owner == "dict":
+            err.update(kind="script_error", hint=f"A dict has no .{name}: helpers return plain dicts, not API "
+                       "objects. dim(d, name) gives r['value_mm'] or r['value_deg'] (mm and degrees, not SI) and "
+                       "changes with set_dim(d, name, value_mm=...); for another helper print the dict's keys.")
         elif owner in ("str", "bool", "int", "float", "list"):
             err.update(kind="script_error", hint=f"A {owner} has no .{name}: the previous call already "
                        "returned a plain value.")

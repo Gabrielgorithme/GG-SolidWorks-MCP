@@ -165,8 +165,13 @@ def open_doc(path, readonly=False, silent=True, config=""):
         r = H.swApp.OpenDoc6(path, _DOC_TYPES[ext], opts, config, 0, 0)
     doc, err, warn = (r[0], r[1], r[2]) if isinstance(r, tuple) else (r, 0, 0)
     if doc is None:
+        other = ""
+        if err == 65536:  # swFileWithSameTitleAlreadyOpen: say which file is in the way
+            t = os.path.basename(path).lower()
+            other = "; already open: " + str([p for p in (x.GetPathName() for x in H.docs())
+                                              if os.path.basename(p).lower() == t])
         raise RuntimeError(f"OpenDoc6 failed for {path}: error {err} "
-                           f"({H.enum_name('swFileLoadError_e', err)}), warning {warn}")
+                           f"({H.enum_name('swFileLoadError_e', err)}), warning {warn}{other}")
     return _cast(doc, "IModelDoc2")
 
 

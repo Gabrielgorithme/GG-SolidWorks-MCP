@@ -793,8 +793,8 @@ stdout is capped (SWMCP_MAX_OUTPUT, 20k chars): the full text goes to `output_fi
 
 HELPERS FIRST (all preloaded, units in key suffixes: _mm, _mm3, _g, _deg):
   comp(name) / comps(pattern)            exact component lookup, LookupError with closest names
-  feature(doc, name), features(doc), ftype(f), mates(asm)  (mates skips folders, lists InPlace)
-  dim(doc, "D1@Sketch1") / set_dim(doc, name, value_mm=|value_deg=)  rebuild + revert on new errors
+  feature(doc, name) (None if absent), features(doc), ftype(f), mates(asm)  (mates skips folders, lists InPlace)
+  dim(doc, "D1@Sketch1")["value_mm"|"value_deg"] / set_dim(doc, name, value_mm=|value_deg=)  rebuild + revert on new errors
   mass(doc_or_comp), bodies(doc_or_comp)
   interference(asm, a, others=None), clearance(asm, a, b), clearances(asm, a)
   sweep(asm, driver, values, measure)    pose / dimension sweep, ALWAYS restored and verified

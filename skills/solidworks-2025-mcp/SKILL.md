@@ -75,6 +75,7 @@ print(save_verified(d))                      # save BEFORE any export or check o
 - `active_doc()` is still the last one opened, also in the next script. `activate(d)` gives a window until the script ends, `show(d)` leaves one for him.
 - Before adding dimensions, mates or component changes: `activate(d)`, then select. Without a window SolidWorks opens no sketch and gives no error, a pattern or a mate deletion can fail, and it died once replacing a component.
 - Fetch components again in each script: those kept from the script before answer None to `GetBox`.
+- One document per file name, whatever the folder: a copy of `X.SLDPRT` does not open while `X.SLDPRT` is loaded, also by an assembly (error 65536, same title). Close the first, or give the copy another name.
 - Close what I open: `with opened(path) as d:`. `close_own()` closes what scripts opened, never his documents.
 
 **Also preloaded, but missing from the tool description** (`print(<name>.__doc__)` shows the usage): `components(asm, top_only)`, `find_components(key)` (substring of name or path), `comp_doc(comp)`, `docs()`, `open_windows()`, `tree(doc)`, `cylinders(comp)`, `coaxial(a, b)`, `world_point` / `world_vector(comp, v)`, `find_faces`, `find_edges`, `snapshot_all` / `nothing_moved`, `whats_wrong(doc)`, `rebuild(doc)`, `external_refs(doc)`, `copy_to_scratch(paths)`, `backup_zip`, `dim_input_off()`, `rotate_about`, `with timed("label"):`. A helper I had to write twice belongs in `cad_tools.py`: tell him.
@@ -91,7 +92,9 @@ print(save_verified(d))                      # save BEFORE any export or check o
 | `find_component("sub/comp-1")` (unreliable on full paths) | `comp("sub/comp-1")` |
 | `doc.GetTitle()`, `GetPathName()`, `GetConfigurationNames()` on `as_specific(doc)` | call them on `active_doc()` or the document as `open_doc` gave it |
 | `GetBodies2`, `GetPartBox` on `active_doc()` | `bodies(d)`, or `as_specific(d).GetBodies2(0, True)` |
-| using a lookup's result unchecked (None or a tuple) | `comp`, `feature`, `dim`: they raise with the closest names |
+| using a lookup's result unchecked (None or a tuple) | `comp` and `dim` raise with the closest names; **`feature(d, name)` returns None** when the name is absent, also when it went with a deleted parent: test it before `.Select2` or `.GetSpecificFeature2` |
+| `dim(d, name).SystemValue` (it is a dict, not an API object) | `dim(d, name)["value_mm"]` or `["value_deg"]`; change it with `set_dim` |
+| `exec(open(p).read())` for a script kept in a file (an error then names no line) | `sw_run_script(path=p)`, or inside a script `exec(compile(open(p, encoding="utf-8").read(), p, "exec"), globals())` |
 | `ISelectionManager` | `ISelectionMgr` |
 | `IFace2.FaceInSurfaceSense()` (inverted here) | `find_faces`, `face_info` |
 
@@ -134,3 +137,5 @@ For an assembly review, start with `sw_tree(detail="summary")`: it shows only wh
 ## 7. Getting better
 
 Gabriel's goal is agents that are fluent in SolidWorks, so each job leaves the next one faster. Every call is logged; `sw2025\tools\fluency_report.py --since <date>` shows the failure rate, the retries and the top causes. From 22 to 27 December 2026: 1 201 scripts, 20 % failed, and 42 % of the failed ones were sent again almost unchanged. A frequent cause becomes a hint in the server, a helper in `cad_tools.py` with its test, or a line here.
+
+That first count stopped at midday on the 27th. Whole days: 22 to 27 December 1 487 scripts, 20.0 % failed, 40 % of those sent again; 28 to 30 December 693 scripts, 9.1 %, 57 %. Compare whole days only.

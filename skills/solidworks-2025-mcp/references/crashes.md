@@ -24,6 +24,7 @@ Add a line for a new cause: the call, how often, the document, the module (Windo
 | A Parallel mate inside a flexible subassembly (endless solve) | once, 2026-12-03 | mate to the part's own pivot; stop a solve over 60 s |
 | Closing a big assembly (PX2) after switching a subassembly's configuration in memory, rebuilding and reading its triangles: `CloseDoc` never came back, no dialog, a third of a core busy (hang, killed after 15 min) | once, 2026-12-28 | read triangles from the subassembly opened on its own in that configuration; do this last, after every save |
 | `IBody2.GetTessellation` on a part of PX2, or face triangles read right after a rebuild in memory (crash in `slduiu.dll`, then an internal fault with a call that never returns) | twice, 2026-12-28 | read triangles from files opened without a rebuild, `Face2.GetTessTriangles` part by part, or from a STEP; places alone (transforms) read fine |
+| Saving a new part under the file name of one a script had just closed, then drawing in it (`sketch_from_intent`, internal fault); Windows still held the old file | once, 2026-12-30, cause not proven | a new file name for each trial; if the old file cannot be deleted, SolidWorks still holds it |
 | `ShowNamedView2` or zoom with `fast=False` (hang) | once | `sw_screenshot` |
 
 ## After a crash

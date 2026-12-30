@@ -513,9 +513,10 @@ def _nearest_edge(d, p):
             r = _cast(e, "IEdge").GetClosestPointOn(*q)
             dist = math.dist(r[:3], q) * 1e3
             if best is None or dist < best[0]:
-                best = (dist, e)
+                best = (dist, e, [round(v * 1e3, 3) for v in r[:3]])
     if best is None or best[0] > 0.05:
-        raise LookupError("no model edge within 0.05 mm of %s (nearest %s mm)" % (p, best and round(best[0], 3)))
+        raise LookupError("no model edge within 0.05 mm of %s (nearest %s mm%s)" % (p, best and round(best[0], 3), best and
+                          ": it passes %s; give that point if it is the edge you mean" % best[2] or ""))
     return _Ref(best[1], "IEntity")
 
 
@@ -982,7 +983,9 @@ def _draw(doc, name, plane, points, entities, relations, dims, refs, why, edit=N
 def _finish(d, f, name, dims):
     H = _H()
     if f is None:
-        raise RuntimeError("%s refused by SolidWorks: %s" % (name, H.whats_wrong(d)))
+        why = H.whats_wrong(d) or "no reason given. A cut that meets no material is refused like this: check toward= and where the sketch " \
+            "lies (it is still in the tree). A fillet: try its edges one by one, or a smaller radius"
+        raise RuntimeError("%s refused by SolidWorks: %s" % (name, why))
     f = _cast(f, "IFeature")
     f.Name = name
     _name_feature_dims(d, f, dims)
@@ -1014,6 +1017,8 @@ def extrude_named(doc, sketch, name, depth_mm=None, depth_name="Depth", cut=Fals
     fm = _cast(d.FeatureManager, "IFeatureManager")
     if toward:
         n = sketch["sketch"] if isinstance(sketch, dict) else sketch
+        if H.feature(d, n) is None:
+            raise LookupError("no sketch %r" % n)
         t = _cast(_cast(_cast(H.feature(d, n).GetSpecificFeature2(), "ISketch").ModelToSketchTransform, "IMathTransform").Inverse(), "IMathTransform").ArrayData
         c = t[6 + "xyz".index(toward[-1])] * (-1 if toward[0] == "-" else 1)
         if abs(c) < 0.1:
