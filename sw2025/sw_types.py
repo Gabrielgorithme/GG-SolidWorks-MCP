@@ -9,8 +9,9 @@ FeatureByName 479, GetStartPoint2 461, GetSurface 386, GetOpenDocumentByName 345
 ActiveDoc 272, ...) and still failed on the ones they forgot.
 
 The table lists only members whose return type is fixed (one interface, or a list of
-one interface), each checked against sldworks.tlb 2025 (tests/test_autocast.py reads
-the generated wrappers when they are present). Members whose type depends on the
+one interface), each checked against sldworks.tlb (tests/test_autocast.py reads the
+generated wrappers of the installed version when they are present) and the API help.
+Members a version does not have are skipped (NEWER). Members whose type depends on the
 object (GetSpecificFeature2, GetDefinition, GetSelectedObject6...) are not cast:
 cast them yourself.
 
@@ -27,7 +28,8 @@ import functools
 import os
 
 # (class, member) -> interface ; "[I...]" = array of that interface ; "(I...)" = tuple whose
-# first item is an array of that interface (out-param calls like GetBodies3).
+# first item is an array of that interface (out-param calls like GetBodies3) ; "<I...>" = tuple
+# whose first item is one object of that interface.
 AUTO_CAST = {
     # application
     ("ISldWorks", "ActiveDoc"): "IModelDoc2",
@@ -36,6 +38,10 @@ AUTO_CAST = {
     ("ISldWorks", "NewDocument"): "IModelDoc2",
     ("ISldWorks", "GetDocuments"): "[IModelDoc2]",
     ("ISldWorks", "Frame"): "IFrame",
+    ("ISldWorks", "ActivateDoc3"): "<IModelDoc2>",
+    ("ISldWorks", "GetFirstDocument"): "IModelDoc2",
+    ("ISldWorks", "GetModeler"): "IModeler",
+    ("ISldWorks", "GetOpenDocSpec"): "IDocumentSpecification",
     # documents
     ("IModelDoc2", "FirstFeature"): "IFeature",
     ("IModelDoc2", "FeatureByPositionReverse"): "IFeature",
@@ -46,29 +52,61 @@ AUTO_CAST = {
     ("IModelDoc2", "SelectionManager"): "ISelectionMgr",
     ("IModelDoc2", "ActiveView"): "IModelView",
     ("IModelDoc2", "AddDimension2"): "IDisplayDimension",
+    ("IModelDoc2", "AddHorizontalDimension2"): "IDisplayDimension",
+    ("IModelDoc2", "AddVerticalDimension2"): "IDisplayDimension",
+    ("IModelDoc2", "AddRadialDimension2"): "IDisplayDimension",
+    ("IModelDoc2", "AddDiameterDimension2"): "IDisplayDimension",
+    ("IModelDoc2", "AddConfiguration3"): "IConfiguration",
+    ("IModelDoc2", "GetFirstAnnotation2"): "IAnnotation",
+    ("IModelDoc2", "GetNext"): "IModelDoc2",
+    ("IConfiguration", "GetChildren"): "[IConfiguration]",
     ("IPartDoc", "FeatureByName"): "IFeature",
     ("IPartDoc", "FirstFeature"): "IFeature",
     ("IPartDoc", "GetBodies2"): "[IBody2]",
+    ("IPartDoc", "FeatureById"): "IFeature",
     ("IAssemblyDoc", "FeatureByName"): "IFeature",
     ("IAssemblyDoc", "GetComponents"): "[IComponent2]",
     ("IAssemblyDoc", "GetEditTarget"): "IModelDoc2",
+    ("IAssemblyDoc", "GetComponentByName2"): "IComponent2",
+    ("IAssemblyDoc", "GetComponentByID"): "IComponent2",
+    ("IAssemblyDoc", "CreateMate"): "IFeature",
     ("IDrawingDoc", "FeatureByName"): "IFeature",
     ("IDrawingDoc", "GetFirstView"): "IView",
     ("IDrawingDoc", "GetCurrentSheet"): "ISheet",
+    ("IDrawingDoc", "ActiveDrawingView"): "IView",
+    ("IDrawingDoc", "CreateDetailViewAt4"): "IView",
+    ("ISheet", "GetViews"): "[IView]",
     ("IView", "GetNextView"): "IView",
+    ("IView", "GetBaseView"): "IView",
+    ("IView", "GetSketch"): "ISketch",
+    ("IView", "GetNotes"): "[INote]",
+    ("IView", "GetAnnotations"): "[IAnnotation]",
+    ("IView", "GetDisplayDimensions"): "[IDisplayDimension]",
+    ("IView", "GetVisibleComponents"): "[IComponent2]",
     ("IModelDocExtension", "CreateMassProperty2"): "IMassProperty2",
+    ("IModelDocExtension", "GetAnnotations"): "[IAnnotation]",
+    ("IModelDocExtension", "GetAdvancedSaveAsOptions"): "IAdvancedSaveAsOptions",
     # features
     ("IFeature", "GetNextFeature"): "IFeature",
     ("IFeature", "GetFirstSubFeature"): "IFeature",
     ("IFeature", "GetNextSubFeature"): "IFeature",
+    ("IFeature", "GetChildren"): "[IFeature]",
+    ("IFeature", "GetParents"): "[IFeature]",
+    ("IFeature", "GetFaces"): "[IFace2]",
+    ("IFeature", "GetAffectedFaces"): "[IFace2]",
     ("IFeature", "Parameter"): "IDimension",
     ("IFeature", "GetFirstDisplayDimension"): "IDisplayDimension",
     ("IFeature", "GetNextDisplayDimension"): "IDisplayDimension",
     ("IFeatureManager", "InsertRefPlane"): "IFeature",
     ("IFeatureManager", "FeatureFillet3"): "IFeature",
+    ("IFeatureManager", "GetFeatures"): "[IFeature]",
+    ("IFeatureFolder", "GetFeatures"): "[IFeature]",
+    ("IBodyFolder", "GetBodies"): "[IBody2]",
     ("IDisplayDimension", "GetDimension"): "IDimension",
+    ("IDisplayDimension", "GetAnnotation"): "IAnnotation",
     # components
     ("IComponent2", "GetModelDoc2"): "IModelDoc2",
+    ("IComponent2", "GetBody"): "IBody2",
     ("IComponent2", "GetBodies2"): "[IBody2]",
     ("IComponent2", "GetBodies3"): "(IBody2)",
     ("IComponent2", "GetChildren"): "[IComponent2]",
@@ -76,6 +114,8 @@ AUTO_CAST = {
     # geometry and topology
     ("IBody2", "GetFaces"): "[IFace2]",
     ("IBody2", "GetEdges"): "[IEdge]",
+    ("IBody2", "GetVertices"): "[IVertex]",
+    ("IBody2", "GetFeatures"): "[IFeature]",
     ("IBody2", "GetFirstFace"): "IFace2",
     ("IBody2", "Copy"): "IBody2",
     ("IFace2", "GetSurface"): "ISurface",
@@ -83,14 +123,40 @@ AUTO_CAST = {
     ("IFace2", "GetBody"): "IBody2",
     ("IFace2", "GetNextFace"): "IFace2",
     ("IFace2", "GetEdges"): "[IEdge]",
+    ("IFace2", "GetLoops"): "[ILoop2]",
+    ("IFace2", "GetFirstLoop"): "ILoop2",
+    ("ILoop2", "GetNext"): "ILoop2",
+    ("ILoop2", "GetFace"): "IFace2",
+    ("ILoop2", "GetEdges"): "[IEdge]",
+    ("ILoop2", "GetVertices"): "[IVertex]",
+    ("ILoop2", "GetCoEdges"): "[ICoEdge]",
+    ("ILoop2", "GetFirstCoEdge"): "ICoEdge",
     ("IEdge", "GetCurve"): "ICurve",
     ("IEdge", "GetStartVertex"): "IVertex",
     ("IEdge", "GetEndVertex"): "IVertex",
     ("IEdge", "GetTwoAdjacentFaces2"): "[IFace2]",
     ("ICoEdge", "GetCurve"): "ICurve",
+    ("ICoEdge", "GetEdge"): "IEdge",
+    ("ICoEdge", "GetLoop"): "ILoop2",
+    ("ICoEdge", "GetNext"): "ICoEdge",
+    ("ICoEdge", "GetPartner"): "ICoEdge",
+    ("IVertex", "GetAdjacentFaces"): "[IFace2]",
+    ("ICurve", "Copy"): "ICurve",
     # sketches
     ("ISketch", "GetSketchSegments"): "[ISketchSegment]",
     ("ISketch", "GetSketchPoints2"): "[ISketchPoint]",
+    ("ISketch", "GetSketchContours"): "[ISketchContour]",
+    ("ISketch", "GetSketchRegions"): "[ISketchRegion]",
+    ("ISketch", "GetSketchPaths"): "[ISketchPath]",
+    ("ISketch", "GetSketchSlots"): "[ISketchSlot]",
+    ("ISketchManager", "CreateCenterRectangle"): "[ISketchSegment]",
+    ("ISketchManager", "CreateCornerRectangle"): "[ISketchSegment]",
+    ("ISketchManager", "CreatePolygon"): "[ISketchSegment]",
+    ("ISketchRelationManager", "GetRelations"): "[ISketchRelation]",
+    ("ISketchRelation", "GetDisplayDimension"): "IDisplayDimension",
+    ("ISketchPoint", "GetRelations"): "[ISketchRelation]",
+    ("ISketchSegment", "GetRelations"): "[ISketchRelation]",
+    ("ISketchSpline", "GetPoints2"): "[ISketchPoint]",
     ("ISketchSegment", "GetCurve"): "ICurve",
     ("ISketchLine", "GetStartPoint2"): "ISketchPoint",
     ("ISketchLine", "GetEndPoint2"): "ISketchPoint",
@@ -108,11 +174,25 @@ AUTO_CAST = {
     ("IMathTransform", "Multiply"): "IMathTransform",
     ("IMathPoint", "MultiplyTransform"): "IMathPoint",
     ("IMathVector", "MultiplyTransform"): "IMathVector",
+    ("IMathUtility", "CreateTransformRotateAxis"): "IMathTransform",
+    ("IMathPoint", "AddVector"): "IMathPoint",
+    ("IMathPoint", "SubtractVector"): "IMathPoint",
+    ("IMathPoint", "Subtract"): "IMathVector",
+    ("IMathPoint", "Scale"): "IMathPoint",
+    ("IMathPoint", "ConvertToVector"): "IMathVector",
+    ("IMathVector", "Add"): "IMathVector",
+    ("IMathVector", "Subtract"): "IMathVector",
+    ("IMathVector", "Cross"): "IMathVector",
+    ("IMathVector", "Scale"): "IMathVector",
+    ("IMathVector", "ConvertToPoint"): "IMathPoint",
     # interference
     ("IInterferenceDetectionMgr", "GetInterferences"): "[IInterference]",
     ("IInterference", "GetInterferenceBody"): "IBody2",
     ("IInterference", "Components"): "[IComponent2]",
 }
+
+# entries SolidWorks 2025 does not have: skipped there
+NEWER = {("IAssemblyDoc", "GetComponentByName2")}
 
 _state = {"enabled": os.environ.get("SWMCP_AUTOCAST", "1") != "0", "installed": {}, "cast": None}
 
@@ -144,6 +224,9 @@ def _convert(value, target, cast):
             if isinstance(value, (tuple, list)) and value and not isinstance(value[0], (tuple, list)):
                 return tuple(_one(v, iface, cast) for v in value)
             return value
+        if target.startswith("<"):
+            iface = target[1:-1]
+            return (_one(value[0], iface, cast),) + value[1:] if isinstance(value, tuple) and value else _one(value, iface, cast)
         return _one(value, target, cast)
     except Exception:  # noqa: BLE001 - auto-cast never makes a call fail
         return value

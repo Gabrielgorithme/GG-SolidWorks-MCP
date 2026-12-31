@@ -1,5 +1,5 @@
 """Unit tests of sw_types (auto-cast), with fake gen_py classes; plus, when the generated
-SolidWorks 2025 wrappers are on this machine, a check that every table entry exists and
+SolidWorks wrappers are on this machine, a check that every table entry exists and
 really returns an untyped object. No SolidWorks call is made."""
 import glob
 import importlib.util
@@ -58,7 +58,13 @@ def make_module():
         def GetBodies3(self, t, info=None):
             return (("b1", "b2"), (0, 0))
 
-    m.IFeature, m.IModelDoc2, m.IBody2, m.IComponent2 = IFeature, IModelDoc2, IBody2, IComponent2
+    class ISldWorks:
+        _prop_map_get_ = {}
+
+        def ActivateDoc3(self, name):
+            return ("raw-doc", 0) if name else (None, 1)
+
+    m.IFeature, m.IModelDoc2, m.IBody2, m.IComponent2, m.ISldWorks = IFeature, IModelDoc2, IBody2, IComponent2, ISldWorks
     return m
 
 
@@ -92,6 +98,11 @@ class AutoCast(unittest.TestCase):
         r = self.m.IComponent2().GetBodies3(0)
         self.assertEqual([b.iface for b in r[0]], ["IBody2", "IBody2"])
         self.assertEqual(r[1], (0, 0))
+
+    def test_tuple_first_object(self):
+        d, err = self.m.ISldWorks().ActivateDoc3("a")
+        self.assertEqual((d.iface, d.inner, err), ("IModelDoc2", "raw-doc", 0))
+        self.assertEqual(self.m.ISldWorks().ActivateDoc3(""), (None, 1))
 
     def test_disabled(self):
         sw_types.set_enabled(False)
@@ -140,19 +151,20 @@ class AgainstTypeLibrary(unittest.TestCase):
                 bad.append((c, mem, "no class"))
             elif mem in cls.__dict__ and callable(cls.__dict__[mem]):
                 src = inspect.getsource(cls.__dict__[mem])
-                ok = "(12, 0)" in src if t[0] in "[(" else f"Dispatch(ret, '{mem}', None)" in src
+                ok = "(12, 0)" in src if t[0] in "[(" else "_ApplyTypes_" in src if t[0] == "<" \
+                    else f"Dispatch(ret, '{mem}', None)" in src
                 if not ok:
                     bad.append((c, mem, "typed already or not an array"))
             elif mem in getattr(cls, "_prop_map_get_", {}):
                 a = cls._prop_map_get_[mem]
                 if a[2][0] not in (9, 12) or a[-1] is not None:
                     bad.append((c, mem, "typed property"))
-            else:
+            elif (c, mem) not in sw_types.NEWER or "x0x35x" in _real_genpy():
                 bad.append((c, mem, "no member"))
         self.assertEqual(bad, [])
         patched = sw_types.install(m, fake_cast)
         try:
-            self.assertEqual(len(patched), len(sw_types.AUTO_CAST))
+            self.assertEqual(set(sw_types.AUTO_CAST) - set(patched) - sw_types.NEWER, set())
             # a patched property wins over DispatchBaseClass.__getattr__, puts still work
 
             class FakeOle:
