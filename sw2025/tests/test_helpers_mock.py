@@ -207,6 +207,28 @@ class Helpers(unittest.TestCase):
                 ct.save_as_older(self.doc, out)
             self.assertFalse(hasattr(adv, "new"))
 
+    def test_save_as_older_finds_the_document_itself_in_the_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            adv, out = self.older(tmp, refs=(("Clip.SLDPRT", "C:\\lib"),)), os.path.join(tmp, "Asm_old.SLDASM")
+            adv.ids, adv.names, adv.dirs = [0, 1], ["Asm.SLDPRT", "Asm.SLDASM"], ["C:\\j"] * 2       # a part of the same name first
+            adv.SetPrefixSuffixToAll = lambda _p, suf: setattr(adv, "names", [suf.join(os.path.splitext(n)) for n in adv.names])
+            r = ct.save_as_older(self.doc, out)
+            self.assertEqual([(x["from"], os.path.basename(x["to"])) for x in r["references"]], [("C:\\j\\Asm.SLDPRT", "Asm_2025.SLDPRT")])
+            self.assertEqual([n for n, _d in adv.new], ["Asm_2025.SLDPRT", "Asm_old.SLDASM"])
+        for names in (["Asm"], ["Other.SLDASM"], ["Asm.SLDASM", "Asm.SLDASM"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                adv = self.older(tmp, refs=())
+                adv.ids, adv.names, adv.dirs = list(range(len(names))), names, ["C:\\j"] * len(names)
+                adv.SetPrefixSuffixToAll = lambda _p, _s: None
+                out = os.path.join(tmp, "x.SLDASM")
+                if names == ["Asm"]:                       # a list without extensions
+                    self.assertTrue(ct.save_as_older(self.doc, out)["ok"])
+                    continue
+                with self.assertRaisesRegex(RuntimeError, "nothing was written"):
+                    ct.save_as_older(self.doc, out)
+                self.assertEqual(os.listdir(tmp), [])
+
     def test_save_as_older_refuses_and_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.older(tmp, refs=(("Pin.SLDPRT", "C:\\a"), ("Pin.SLDPRT", "C:\\b")))

@@ -1465,7 +1465,12 @@ def save_as_older(doc, path, version=2025):
     _ids, was, was_in = adv.GetItemsNameAndPath()
     adv.SetPrefixSuffixToAll("", f"_{int(version)}")
     ids, names, dirs = (list(v or ()) for v in adv.GetItemsNameAndPath())
-    top = next((i for i, n in enumerate(was or ()) if os.path.splitext(n)[0].lower() == title.lower()), 0)
+    low = [n.lower() for n in was or ()]                       # a part and its drawing often share the name: whole name first
+    top = [i for i, n in enumerate(low) if n == (title + ext).lower()] or [i for i, n in enumerate(low) if n == title.lower()]
+    if len(top) != 1:
+        raise RuntimeError(f"save_as_older: {title + ext} is named {len(top)} times in the list of files SolidWorks would "
+                           f"write, so they cannot be told apart; nothing was written. The list: {list(was or ())}")
+    top = top[0]
     # GetItemsNameAndPath may give a translated placeholder for the folder: the real files come from the document
     # (not IModelDocExtension.GetDependencies: see swmcp_core.crash_risk)
     deps = list(H.swApp.GetDocumentDependencies2(d.GetPathName(), True, True, False) or ())
