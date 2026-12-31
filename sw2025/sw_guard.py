@@ -113,36 +113,76 @@ def check_model_write(path, what):
     check_write(path, what)
 
 
-# (class, member, how to find the target path): "self" = the document's own path,
-# "arg0" = first argument, "arg1" = second argument
+# (class, member) -> where the files it writes are named, comma between:
+#   "self"  the document's own path          "arg0", "arg1"...  that argument, a path or an array of paths
+#   "pack"  what the Pack and Go object says  "data"  the path inside a publishing data object
+#   "none"  not known before the call         "?arg1"  a file only when that argument is given (else a mere edit, a print)
+#   "img:arg0"  a picture: allowed on a read-only server, never under a denied path
 API_WRITES = {
     ("IModelDoc2", "Save"): "self", ("IModelDoc2", "Save2"): "self", ("IModelDoc2", "Save3"): "self",
     ("IModelDoc2", "SaveSilent"): "self",
     ("IModelDoc2", "SaveAs"): "arg0", ("IModelDoc2", "SaveAs2"): "arg0", ("IModelDoc2", "SaveAs3"): "arg0",
     ("IModelDoc2", "SaveAs4"): "arg0", ("IModelDoc2", "SaveAsSilent"): "arg0",
+    ("IModelDoc2", "SaveBMP"): "img:arg0", ("IModelDoc2", "PrintOut2"): "?arg7",
+    ("IModelDoc", "Save"): "self", ("IModelDoc", "Save2"): "self", ("IModelDoc", "SaveSilent"): "self",
+    ("IModelDoc", "SaveAs"): "arg0", ("IModelDoc", "SaveAs2"): "arg0", ("IModelDoc", "SaveAs3"): "arg0",
+    ("IModelDoc", "SaveAsSilent"): "arg0", ("IModelDoc", "SaveBMP"): "img:arg0", ("IModelDoc", "PrintOut2"): "?arg7",
     ("IModelDocExtension", "SaveAs"): "arg0", ("IModelDocExtension", "SaveAs2"): "arg0",
     ("IModelDocExtension", "SaveAs3"): "arg0", ("IModelDocExtension", "SaveDeFeaturedFile"): "arg0",
-    ("IModelDocExtension", "SavePackAndGo"): "self", ("IModelDocExtension", "RenameDocument"): "self",
-    ("IModelDocExtension", "SaveTo3DExperience"): "self",
-    ("IPartDoc", "SaveToFile"): "arg0", ("IPartDoc", "SaveToFile2"): "arg0", ("IPartDoc", "SaveToFile3"): "arg0",
+    ("IModelDocExtension", "SavePackAndGo"): "pack", ("IModelDocExtension", "RenameDocument"): "self",
+    ("IModelDocExtension", "SaveTo3DExperience"): "self", ("IModelDocExtension", "SaveAndFreeze"): "self",
+    ("IModelDocExtension", "PublishSTEP242File"): "arg0", ("IModelDocExtension", "PublishSTEP242File2"): "data",
+    ("IModelDocExtension", "PublishTo3DPDF"): "data", ("IModelDocExtension", "SaveDraftingStandard"): "arg0",
+    ("IModelDocExtension", "CreatePresentation"): "arg0", ("IModelDocExtension", "CreatePresentation2"): "arg0",
+    ("IModelDocExtension", "PrintOut"): "?arg5", ("IModelDocExtension", "PrintOut2"): "?arg4",
+    ("IModelDocExtension", "PrintOut3"): "?arg4", ("IModelDocExtension", "PrintOut4"): "?arg1",
+    ("IModelDocExtension", "IPrintOut2"): "?arg5", ("IModelDocExtension", "IPrintOut3"): "?arg5",
+    ("IPartDoc", "SaveToFile"): "none", ("IPartDoc", "SaveToFile2"): "arg0", ("IPartDoc", "SaveToFile3"): "arg0",
     ("IPartDoc", "ExportToDWG"): "arg0", ("IPartDoc", "ExportToDWG2"): "arg0",
-    ("IAssemblyDoc", "SaveIsolate"): "self", ("IComponent2", "SaveVirtualComponent"): "arg0",
-    ("ISldWorks", "CopyDocument"): "arg1",
-    ("ISldWorks", "MoveDocument"): "arg1",
-    ("ISldWorks", "ReplaceReferencedDocument"): "arg0",
+    ("IPartDoc", "IExportToDWG"): "arg0", ("IPartDoc", "IExportToDWG2"): "arg0",
+    ("IPartDoc", "ExportFlatPatternView"): "arg0",
+    ("IAssemblyDoc", "SaveIsolate"): "self", ("IAssemblyDoc", "MakeIndependent"): "arg0",
+    ("IAssemblyDoc", "MakeAssemblyFromSelectedComponents"): "arg0",
+    ("IAssemblyDoc", "InsertNewPart2"): "arg0", ("IAssemblyDoc", "InsertNewAssembly"): "arg0",
+    ("IComponent2", "SaveVirtualComponent"): "arg0",
+    ("IFeatureManager", "CreateSaveBodyFeature"): "?arg1,?arg2", ("IFeatureManager", "InsertSaveOutBodies"): "none",
+    ("IFeatureManager", "PostSplitBody"): "?arg3", ("IFeatureManager", "PostSplitBody2"): "?arg3",
+    ("ISaveBodyFeatureData", "AddSaveBodies"): "?arg1",
+    ("ISldWorks", "CopyDocument"): "arg1,arg3", ("ISldWorks", "ICopyDocument"): "arg1,arg4",
+    ("ISldWorks", "MoveDocument"): "arg0,arg1,arg2,arg3", ("ISldWorks", "IMoveDocument"): "arg0,arg1,arg3,arg4",
+    ("ISldWorks", "ReplaceReferencedDocument"): "arg0", ("ISldWorks", "CheckpointConvertedDocument"): "arg0",
+    ("ISldWorks", "CreatePrunedModelArchive"): "arg1", ("ISldWorks", "RunBatchSaveProcess"): "none",
+    ("ISldWorks", "SaveSettings"): "arg0", ("ISldWorks", "ExportHoleWizardItem"): "arg1",
+    ("ISldWorks", "ExportToolboxItem"): "arg1",
+    ("IRayTraceRenderer", "RenderToFile"): "img:arg0",
+    ("ITableAnnotation", "SaveAsPDF"): "arg0", ("ITableAnnotation", "SaveAsTemplate"): "arg0",
+    ("ITableAnnotation", "SaveAsText"): "arg0", ("ITableAnnotation", "SaveAsText2"): "arg0",
+    ("IBomTableAnnotation", "SaveAsExcel"): "arg0", ("IDesignTable", "SaveAsExcelFile"): "arg0",
+    ("IDimPatternFeatureData", "ExportToExcel"): "arg0", ("ISheet", "SaveFormat"): "arg0",
+    ("ISketchBlockDefinition", "Save"): "arg0", ("IDrawingDoc", "SaveBlock"): "arg0",
+    ("IDrawingDoc", "SaveCustomSymbol"): "arg0", ("IDrawingDoc", "SaveLineStyles"): "arg0",
+    ("IAnnotation", "SaveStyle"): "arg1", ("IInterferenceDetectionMgr", "ExportResults"): "arg0",
+    ("IRoutingSettings", "SaveRoutingSettingsToFile"): "arg0", ("IAdvancedSelectionCriteria", "SaveCriteria"): "arg0",
+    ("IFreePointCurveFeatureData", "SavePointsToFile"): "arg0", ("ITablePatternFeatureData", "SavePointsToFile"): "arg0",
+    ("IJournalManager", "ExportSwSettings"): "arg0", ("IJournalManager", "WriteJournalToMacro"): "arg0",
 }
 
 # members that can write an older document in this version's format (sw_version.check_save)
-UPGRADES = {"Save", "Save2", "Save3", "SaveSilent", "SaveTo3DExperience",
-            "SaveAs", "SaveAs2", "SaveAs3", "SaveAs4", "SaveAsSilent"}
+UPGRADES = {"Save", "Save2", "Save3", "SaveSilent", "SaveTo3DExperience", "SaveAndFreeze",
+            "SaveAs", "SaveAs2", "SaveAs3", "SaveAs4", "SaveAsSilent", "CheckpointConvertedDocument"}
 
 _installed = {}
 
 
-def _call(orig, a, k):
-    """{parameter name: value} of one call, whether given by position or by name."""
+def _params(orig):
     code = inspect.unwrap(orig).__code__
-    return {**dict(zip(code.co_varnames[1:code.co_argcount], a)), **k}
+    return code.co_varnames[1:code.co_argcount]
+
+
+def _call(orig, a, k):
+    """{parameter name or position: value} of one call, whether given by position or by name."""
+    names = _params(orig)
+    return {**dict(enumerate(a)), **dict(zip(names, a)), **k, **{names.index(n): v for n, v in k.items() if n in names}}
 
 
 def _doc_of(obj):
@@ -156,26 +196,61 @@ def _doc_of(obj):
         return None
 
 
-def _target(self, how, args):
-    if how == "self":
+def _paths(v):
+    """The path strings in an argument: a string, an array of them, a VARIANT around either."""
+    v = getattr(v, "value", v)
+    if isinstance(v, (str, os.PathLike)):
+        return [os.fspath(v)] if os.fspath(v) else []
+    return [p for x in v for p in _paths(x)] if isinstance(v, (list, tuple)) else []
+
+
+def _pack_targets(pack):
+    """Folder or zip of a Pack and Go, and each file name set in it."""
+    out = []
+    for read in (lambda: pack.GetSaveToName(), lambda: pack.GetDocumentSaveToNames()[1]):
         try:
-            return self.GetPathName()
+            out += _paths(read())
         except Exception:  # noqa: BLE001
-            return None
-    i = int(how[3:])
-    return args[i] if len(args) > i and isinstance(args[i], str) else None
+            pass
+    return out
 
 
-def _check_upgrade(self, name, orig, call):
+def _targets(self, how, call):
+    """Paths one part of an API_WRITES entry names."""
+    if how == "none":
+        return []
+    if how == "self":
+        return _paths(_path_of(_doc_of(self)))
+    if how == "pack":
+        return _pack_targets(call.get(0))
+    if how == "data":
+        return _paths(next((getattr(call.get(0), n) for n in ("FilePath", "PublishFileName") if hasattr(call.get(0), n)), None))
+    return _paths(call.get(int(how[3:])))
+
+
+def _check_call(self, hows, name, call):
+    for how in hows.split(","):
+        image, only_if_given = how.startswith("img:"), how.startswith("?")
+        found = _targets(self, how.removeprefix("img:").removeprefix("?"), call)
+        if not found and not image and not only_if_given:
+            refuse_if_readonly(name)
+        for p in found:
+            (check_write if image else check_model_write)(p, name)
+
+
+def _check_upgrade(self, name, call):
     cname, member = name.split(".")
-    if member not in UPGRADES or not cname.startswith("IModelDoc"):
+    if member not in UPGRADES or cname not in ("IModelDoc", "IModelDoc2", "IModelDocExtension", "ISldWorks"):
+        return
+    if member == "CheckpointConvertedDocument":     # writes the converted file, even a read-only one
+        d = self.GetOpenDocumentByName(call.get(0))
+        sw_version.check_save(sw_version.as_document(d) if d is not None else None, name, options=sw_version.COPY)
         return
     options = call.get("Options")
     options = options if isinstance(options, int) else 0
     if call.get("SaveAsCopy"):
         options |= sw_version.COPY
-    target = call.get(inspect.unwrap(orig).__code__.co_varnames[1]) if member.startswith("SaveAs") else None
-    sw_version.check_save(_doc_of(self), name, target, options)
+    sw_version.check_save(_doc_of(self), name, call.get(0) if member.startswith("SaveAs") else None, options)
 
 
 def install(mod):
@@ -196,10 +271,12 @@ def install(mod):
 
         @functools.wraps(orig)
         def guarded(self, *a, __orig=orig, __how=how, __name=f"{cname}.{member}", **k):
-            sw_fault.refuse_if_faulted(__name)
+            if not __how.startswith("img:"):
+                sw_fault.refuse_if_faulted(__name)
+            call = _call(__orig, a, k)
             if readonly() or deny_paths():
-                check_model_write(_target(self, __how, a), __name)
-            _check_upgrade(self, __name, __orig, _call(__orig, a, k))
+                _check_call(self, __how, __name, call)
+            _check_upgrade(self, __name, call)
             return __orig(self, *a, **k)
         setattr(cls, member, guarded)
         _installed[key] = orig

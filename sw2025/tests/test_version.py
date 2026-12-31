@@ -157,6 +157,17 @@ class Saves(Base):
         d.Save3(1, 0, 0)
         self.assertEqual(d.saved, 1)
 
+    def test_the_member_that_writes_the_converted_file(self):
+        self.mod.ISldWorks.CheckpointConvertedDocument = lambda self, DocName: "written"
+        sw_guard.uninstall(self.mod)
+        sw_guard.install(self.mod)
+        self.open(A), self.open(B)
+        with self.assertRaises(ver.UpgradeRefused):
+            self.sw.CheckpointConvertedDocument(A)
+        with ver.allow_upgrade():
+            self.assertEqual(self.sw.CheckpointConvertedDocument(DocName=A), "written")
+        self.assertEqual(self.sw.CheckpointConvertedDocument(B), "written")
+
     def test_error_kind(self):
         e = core.classify("UpgradeRefused", "Save3 refused", "", "")
         self.assertEqual(e["kind"], "old_format")
