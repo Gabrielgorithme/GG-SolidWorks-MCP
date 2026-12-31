@@ -28,13 +28,20 @@ class ExitAndClosed(base.Offline):
         base.server._get_sw = lambda: sw
 
     def test_script_that_ends_itself(self):
-        for end, said in (("raise SystemExit", None), ("import sys; sys.exit()", None), ("import sys; sys.exit(0)", None),
-                          ("raise SystemExit('nothing to do')", "nothing to do"), ("import sys; sys.exit(3)", "3")):
+        code = "print('before')\nresult = {'a': 1}\n%s\nprint('after')"
+        for end in ("raise SystemExit", "import sys; sys.exit()", "import sys; sys.exit(0)"):
             with self.subTest(end):
-                env, is_err = self.call("sw_run_script", code="print('before')\nresult = {'a': 1}\n%s\nprint('after')" % end, wait_s=5)
+                env, is_err = self.call("sw_run_script", code=code % end, wait_s=5)
                 self.assertFalse(is_err)
                 self.assertEqual((env["ok"], env["state"], env["stdout"], env["data"]), (True, "done", "before\n", {"a": 1}))
-                self.assertEqual(env.get("notes"), ["the script ended itself with: " + said] if said else None)
+                self.assertIsNone(env.get("notes"))
+        for end, said in (("raise SystemExit('part not found')", "part not found"), ("import sys; sys.exit(3)", "3")):
+            with self.subTest(end):                         # like a program that ends with an error: never ok
+                env, is_err = self.call("sw_run_script", code=code % end, wait_s=5)
+                self.assertTrue(is_err)
+                self.assertEqual((env["ok"], env["state"], env["stdout"], env["data"]), (False, "done", "before\n", {"a": 1}))
+                e = env["error"]
+                self.assertEqual((e["kind"], e["line"], e["message"]), ("script_exit", 3, "the script ended itself with: " + said))
         self.assertTrue(self.call("sw_run_script", code="print('next')", wait_s=5)[0]["ok"])
 
     def test_drawing_is_switched_back_on(self):

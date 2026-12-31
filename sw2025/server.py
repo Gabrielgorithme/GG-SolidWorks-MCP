@@ -557,9 +557,15 @@ def _run_script(code, fast, autocast, filename, out):
     unwatch = sw_fault.watch(None if known else pid, filename)
     try:
         exec(compile(code, filename, "exec"), ns)
-    except SystemExit as e:  # raise SystemExit, sys.exit(): the script's own end, not an error
+    except SystemExit as e:  # sys.exit() and sys.exit(0): the script's own end; a text or another code: it gave up
         if e.code not in (None, 0):
-            notes.append(f"the script ended itself with: {e.code}"[:500])
+            tb = traceback.format_exc()
+            line = core.script_line(tb, filename)
+            err = {"kind": "script_exit", "type": "SystemExit", "line": line, "code": core.code_line(code, line) or None,
+                   "message": f"the script ended itself with: {e.code}"[:500], "signature": None,
+                   "hint": "The script stopped on purpose at this line: what comes after it was not done. To end early without an "
+                           "error: sys.exit() without a value, and print what there is to say.",
+                   "traceback": core.short_traceback(tb, filename)}
     except (Exception, sw_fault.InternalFault) as e:  # noqa: BLE001
         tb = traceback.format_exc()
         if isinstance(e, sw_fault.InternalFault) or (sw_fault.is_fault(e) and sw_fault.enabled()):

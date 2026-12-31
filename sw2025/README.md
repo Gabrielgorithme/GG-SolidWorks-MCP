@@ -32,7 +32,7 @@ Même principe que [sw2017](../sw2017/README.md) : Claude écrit lui-même les a
 - `ok` : le nom du champ est stable (des clients s'y fient).
 - `state` : `done`, `running` (encore en cours après `wait_s`, appeler `sw_job_result(job_id)`), `queued`, `unknown_job`.
 - `data` : la variable `result` du script, si elle est sérialisable en JSON (flottants arrondis à 6 décimales). Les clés des fonctions utilitaires disent leur unité (`_mm`, `_mm3`, `_g`, `_deg`).
-- `error.kind` : `wrong_api_name`, `type_mismatch` (avec `signature`, la signature installée des méthodes de la ligne), `cast_failed`, `none_result`, `tuple_result`, `late_bound`, `member_not_found`, `not_found` (avec les noms proches), `wrong_arguments`, `dialog_open`, `sw_gone`, `read_only`, `read_only_server`, `denied_path`, `old_format`, `module_missing`, `name_error`, `syntax_error`, `script_error`... ; `hint` dit quoi faire ensuite.
+- `error.kind` : `wrong_api_name`, `type_mismatch` (avec `signature`, la signature installée des méthodes de la ligne), `cast_failed`, `none_result`, `tuple_result`, `late_bound`, `member_not_found`, `not_found` (avec les noms proches), `wrong_arguments`, `dialog_open`, `sw_gone`, `read_only`, `read_only_server`, `denied_path`, `old_format`, `module_missing`, `name_error`, `syntax_error`, `script_exit` (le script s'est arrêté lui-même par `sys.exit("raison")` ou un code non nul ; `sys.exit()` et `sys.exit(0)` restent `ok`), `script_error`... ; `hint` dit quoi faire ensuite.
 - Sortie plafonnée à `SWMCP_MAX_OUTPUT` caractères (début + fin gardés) ; la sortie complète est écrite dans le fichier `output_file`, `truncated: true`.
 - `raw=True` rend l'ancien texte (`--- ERREUR ---` + trace).
 
