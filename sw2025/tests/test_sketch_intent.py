@@ -85,5 +85,79 @@ class Patches(unittest.TestCase):
         self.assertFalse(si._same_layer((0, 4.2), None))
 
 
+class Feat:
+    def __init__(self, name, type_="Boss", subs=(), kids=()):
+        self.Name, self.type, self.subs, self.kids = name, type_, list(subs), list(kids)
+        for a, b in zip(self.subs, [*self.subs[1:], None]):
+            a.next = b
+
+    def GetTypeName2(self):
+        return self.type
+
+    def GetFirstSubFeature(self):
+        return self.subs[0] if self.subs else None
+
+    def GetNextSubFeature(self):
+        return self.next
+
+    def GetChildren(self):
+        return tuple(self.kids)
+
+    def Select2(self, _append, _mark):
+        self.doc.selected = self
+        return True
+
+
+class Part:
+    """Features that hang on each other; DeleteSelection2 as the API: 1 children too, 2 what it absorbed."""
+    def __init__(self, *feats):
+        self.feats, self.options = {f.Name: f for f in feats}, []
+        for f in feats:
+            f.doc = self
+        self.Extension = self
+
+    def DeleteSelection2(self, option):
+        self.options.append(option)
+        gone = [self.selected, *(self.selected.subs if option & 2 else ()), *(self.selected.kids if option & 1 else ())]
+        for f in gone:
+            self.feats.pop(f.Name, None)
+        return True
+
+    def ClearSelection2(self, _all):
+        pass
+
+    def ForceRebuild3(self, _top):
+        return True
+
+
+@unittest.skipUnless(HAVE, "pywin32 missing")
+class FoldDelete(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        import types
+        from unittest import mock
+        H = types.SimpleNamespace(_doc=lambda d: d, feature=lambda d, n: d.feats.get(n), whats_wrong=lambda d: [],
+                                  quiet=lambda **k: contextlib.nullcontext())
+        for p in (mock.patch.object(si, "_H", lambda: H), mock.patch.object(si, "_cast", lambda o, _n: o)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_takes_its_sketch_and_nothing_else(self):
+        s = Feat("Sketch2", "ProfileFeature")
+        p = Part(Feat("Patch", subs=[s], kids=[s]), s, Feat("Boss1"))
+        si.fold_delete(p, "Patch")
+        self.assertEqual((list(p.feats), p.options), (["Boss1"], [2]))
+
+    def test_a_sketch_drawn_on_it_stops_it(self):
+        s = Feat("Sketch5", "ProfileFeature")
+        cut = Feat("Cut2", subs=[s])
+        p = Part(Feat("Patch", kids=[s]), s, cut)
+        with self.assertRaisesRegex(RuntimeError, "Sketch5"):
+            si.fold_delete(p, "Patch")
+        self.assertEqual(p.options, [])
+        si.fold_delete(p, "Patch", with_children=["Cut2"])          # its sketch goes with it
+        self.assertEqual(p.feats, {})
+
+
 if __name__ == "__main__":
     unittest.main()

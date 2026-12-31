@@ -1463,10 +1463,19 @@ def _combine_without(d, f, name):
             cb.ReleaseSelectionAccess()
 
 
+def _own_names(f):
+    """Names of what a feature absorbed (its sketch)."""
+    out, s = set(), _cast(f.GetFirstSubFeature(), "IFeature")
+    while s is not None:
+        out.add(s.Name)
+        s = _cast(s.GetNextSubFeature(), "IFeature")
+    return out
+
+
 def fold_delete(doc, name, with_children=()):
-    """Deletes a patch feature and its own sketch, once the original sketch carries the shape. Refuses if other features hang on it, unless
-    they are listed in with_children (deleted too, only if they are patches themselves). A Combine that used the patch as a body
-    is not a child to delete: it is given its remaining bodies. -> {deleted, errors}."""
+    """Deletes a patch feature and its own sketch, once the original sketch carries the shape. Refuses if other features or sketches hang on
+    it, unless they are listed in with_children (deleted too, only if they are patches themselves; a feature takes its own sketch along). A
+    Combine that used the patch as a body is not a child to delete: it is given its remaining bodies. -> {deleted, errors}."""
     sw_guard.refuse_if_readonly("fold_delete")
     H = _H()
     d = H._doc(doc)
@@ -1474,7 +1483,11 @@ def fold_delete(doc, name, with_children=()):
     if f is None:
         raise LookupError("no feature %r" % name)
     kids = {_cast(c, "IFeature").Name: _cast(c, "IFeature").GetTypeName2() for c in f.GetChildren() or ()}
-    block = [k for k, t in kids.items() if t != "CombineBodies" and t != "ProfileFeature" and k not in with_children]
+    goes = set(with_children) | _own_names(f)
+    for k in with_children:
+        child = H.feature(d, k)
+        goes |= _own_names(child) if child is not None else set()
+    block = [k for k, t in kids.items() if t != "CombineBodies" and k not in goes]
     if block:
         raise RuntimeError("%s carries %s: move them to the original first, or list them in with_children" % (name, block))
     with H.quiet(check_dialogs=False):
@@ -1485,7 +1498,8 @@ def fold_delete(doc, name, with_children=()):
             _combine_without(d, H.feature(d, k), name)
         d.ClearSelection2(True)
         H.feature(d, name).Select2(False, 0)
-        if not _cast(d.Extension, "IModelDocExtension").DeleteSelection2(1):       # 1 = with what it absorbed
+        # Absorbed only, not Children (1): something that hangs on it and was not seen must not go with it
+        if not _cast(d.Extension, "IModelDocExtension").DeleteSelection2(2):       # swDelete_Absorbed
             raise RuntimeError("SolidWorks refused to delete %s" % name)
         d.ForceRebuild3(False)
     return {"deleted": [name, *with_children], "errors": H.whats_wrong(d)}
