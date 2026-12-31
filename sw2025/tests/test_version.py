@@ -298,6 +298,32 @@ class Closes(Base):
         self.assertEqual([d.path for d in self.sw.all], [MASTER])
         self.assertIn("features", self.end()["left_open"][0])
 
+    def test_closed_with_the_assembly_is_said(self):
+        self.open(TOP)
+        self.sw.CloseDoc("top.sldasm")
+        self.assertEqual(self.end()["converted"], ["master.sldprt"])
+
+    def test_close_own_says_what_it_did_not_check(self):
+        self.open(B)
+        self.assertNotIn("not_checked", hid.close_own(self.sw, cast))
+        self.open(A)
+        said = hid.close_own(self.sw, cast)["not_checked"]
+        for word in ("names of dimensions", "colours", "summary information", "cut-list", "configurations", "visibility"):
+            self.assertIn(word, said)
+
+    def test_what_a_helper_edited_is_kept(self):
+        d = self.open(A)
+        ver.note_edited(d, "dim_rename")
+        r = hid.close_own(self.sw, cast)
+        self.assertEqual((r["closed"], r["why_left"]), ([], {"a.sldprt": "edited by dim_rename since it was opened"}))
+        hid.close_own(self.sw, cast, discard=True)
+        self.open(A)                                        # opened again: a new start
+        self.assertEqual(hid.close_own(self.sw, cast)["closed"], ["a.sldprt"])
+        self.open(TOP)
+        ver.note_edited(self.sw.GetOpenDocumentByName(MASTER), "set_dim")
+        self.sw.CloseDoc("top.sldasm")
+        self.assertIn("edited by set_dim", self.end()["left_open"][0])
+
     def test_marked_in_the_list(self):
         self.open(A), self.open(B)
         self.assertEqual([r.get("converted") for r in hid.describe_docs(self.sw, cast)], [True, None])
@@ -358,6 +384,64 @@ class Helpers(Base):
         d.stamp = 9
         self.assertFalse(ct.close_doc(d))
         self.assertTrue(ct.close_doc(d, only_if_clean=False))
+
+    def test_the_editing_helpers_mark_what_they_edit(self):
+        import sketch_intent as si
+        d, dim = self.open(A), types.SimpleNamespace(FullName="D1@S@a.Part", SystemValue=0.01, GetType=lambda: 0,
+                                                     SetSystemValue3=lambda *a: 0)
+        self.mod.IModelDoc2.Parameter = lambda _d, n: None if n.startswith("New") else dim
+        stop = mock.Mock(side_effect=ArithmeticError)       # the edit itself is not what is tested
+        with mock.patch.multiple(H, features=lambda *a, **k: [], feature=lambda *a: types.SimpleNamespace(
+                Name="F", GetChildren=lambda: (), Select2=stop), whats_wrong=lambda *a: [], _sk_activate=stop), \
+                mock.patch.multiple(si, _eq=stop, _own_names=lambda f: set(), _pick_sketch=stop, _nearest_edge=stop), \
+                mock.patch.multiple(ct, feature=lambda _d, n: None if n == "G" else types.SimpleNamespace(Name=n)), \
+                mock.patch.object(H, "sketch_usage", lambda *a: [{"esquisse": "S", "sans_usage": True}]), \
+                mock.patch.object(self.mod.IModelDoc2, "ForceRebuild3", stop, create=True), \
+                mock.patch.object(self.mod.IModelDoc2, "ClearSelection2", stop, create=True):
+            for name, f in {"dim_rename": lambda: si.dim_rename(d, "D1@S", "New"),
+                            "set_dim": lambda: ct.set_dim(d, "D1@S", value_mm=3, rebuild=False),
+                            "rename": lambda: ct.rename(d, "F", "G"),
+                            "fillet_reapply": lambda: ct.fillet_reapply(d, []),
+                            "globals_set": lambda: si.globals_set(d, {"W": 1}),
+                            "sketch_edit": lambda: si.sketch_edit(d, "F"),
+                            "fold_delete": lambda: si.fold_delete(d, "F"),
+                            "extrude_named": lambda: si.extrude_named(d, "S", "E", 5),
+                            "revolve_named": lambda: si.revolve_named(d, "S", "E"),
+                            "sweep_named": lambda: si.sweep_named(d, "S", (0, 0, 0), "E"),
+                            "fillet_named": lambda: si.fillet_named(d, "E", 1, [(0, 0, 0)]),
+                            "plane_named": lambda: si.plane_named(d, "P", "F", 5),
+                            "sketch_define": lambda: H.sketch_define(d),
+                            "sketch_spline_redraw": lambda: H.sketch_spline_redraw(d, "F"),
+                            "sketch_delete_unused": lambda: H.sketch_delete_unused(d, ["S"], dry_run=False)}.items():
+                ver._edited.clear()
+                try:
+                    f()
+                except (ArithmeticError, AttributeError, TypeError):
+                    pass
+                self.assertEqual(list(ver._edited.values()), [name])
+                self.assertEqual(hid.unsaved(d)[0], ver.EDITED)
+
+    def test_the_script_notes_name_the_closed_parts(self):
+        import io
+        import server
+        self.end()
+        with mock.patch.multiple(server, _get_sw=lambda: self.sw, _sw_state=lambda *a: {}, _helpers=lambda _s: H, _cast=cast,
+                                 _active_doc=lambda: None):
+            r = server._run_script(f"swApp.OpenDoc6({TOP!r}, 2, 1, '', 0, 0)\nswApp.CloseDoc('top.sldasm')", True, False,
+                                   "<sw_script>", io.StringIO())
+        self.assertTrue(r["ok"], r["error"])
+        said = " ".join(r["notes"] or ())
+        self.assertIn("master.sldprt", said)
+        self.assertIn("names of dimensions", said)
+
+    def test_a_dimension_of_a_component_marks_its_part(self):
+        top = self.open(TOP)
+        dim = types.SimpleNamespace(FullName="D1@S@master.Part", SystemValue=0.01, GetType=lambda: 0, SetSystemValue3=lambda *a: 0)
+        self.mod.IModelDoc2.Parameter = lambda _d, n: dim
+        with mock.patch.object(H, "whats_wrong", lambda *a: []):
+            ct.set_dim(top, "D1@S@master-1", value_mm=3, rebuild=False)
+        self.sw.CloseDoc("top.sldasm")
+        self.assertEqual([d.path for d in self.sw.all], [MASTER])
 
     def test_reload(self):
         d = ct.reload(self.open(A))

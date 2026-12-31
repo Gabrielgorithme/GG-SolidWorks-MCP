@@ -220,7 +220,7 @@ def opened(path, readonly=False, keep=False):
             elif kind == sw_version.UNKNOWN:
                 print(f"WARNING: closing {d.GetTitle()} without saving: {why}")
             elif kind == sw_version.CONVERTED:
-                print(f"note: {d.GetTitle()} closed without saving: {why} ({sw_version.NOT_SEEN})")
+                print(f"note: {d.GetTitle()} closed without saving: {why} (not checked: {sw_version.NOT_SEEN})")
             H.swApp.CloseDoc(d.GetTitle())
 
 
@@ -281,7 +281,7 @@ def close_doc(doc, only_if_clean=True):
         if kind not in (sw_version.CLEAN, sw_version.CONVERTED):
             return False
         if kind == sw_version.CONVERTED:
-            print(f"note: {d.GetTitle()} closed without saving: {why} ({sw_version.NOT_SEEN})")
+            print(f"note: {d.GetTitle()} closed without saving: {why} (not checked: {sw_version.NOT_SEEN})")
     H.swApp.CloseDoc(d.GetTitle())
     return True
 
@@ -304,7 +304,8 @@ def close_own(discard=False):
     """Close every document scripts opened in this SolidWorks, never another one (it may be the user's). One with
     unsaved changes is left, unless discard=True (nothing is saved). -> {closed, left_unsaved, not_ours}.
     Documents from an older SolidWorks read as unsaved from the start: they are closed too (listed in `converted`) when
-    nothing but that conversion is found in them, and left with a reason (`why_left`) when an edit cannot be ruled out."""
+    nothing but that conversion is found in them, and left with a reason (`why_left`) when an edit cannot be ruled out.
+    `not_checked` lists what a script can have changed directly without that being noticed."""
     H = _H()
     return sw_hidden.close_own(H.swApp, H.cast, discard)
 
@@ -1367,6 +1368,8 @@ def fillet_reapply(doc=None, record=None, max_dist_mm=5.0, dry_run=False, passes
         sw_guard.refuse_if_readonly("fillet_reapply")
     H = _H()
     d = H._doc(doc)
+    if not dry_run:
+        sw_version.note_edited(d, "fillet_reapply")
     rows = {}
     todo = list(record or [])
     for _p in range(max(1, passes)):
@@ -1691,6 +1694,14 @@ def _dim_owner(d, dm, name):
                        "Open that document and set the dimension there.")
 
 
+def _note_dim_edited(d, dm, name, what):
+    sw_version.note_edited(d, what)
+    try:
+        sw_version.note_edited(_dim_owner(d, dm, name), what)
+    except Exception:  # noqa: BLE001 - its document is not known: the edit itself goes on
+        pass
+
+
 def _values_by_config(d, dm, name):
     """{configuration: value} of a dimension, in SI units. d: the document that holds it."""
     out = {}
@@ -1752,6 +1763,7 @@ def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_
         if lost:
             raise RuntimeError("set_dim could NOT put the old value back in " + "; ".join(lost))
     before = _err_set(d)
+    _note_dim_edited(d, dm, name, "set_dim")
     try:
         _set_value(dm, name, value, 2 if all_configs else 1)  # swSetValue_InAllConfigurations / InThisConfiguration
     except RuntimeError:
@@ -2158,6 +2170,7 @@ def rename(doc=None, feature_or_name=None, new_name=None):
     f = feature(d, old)
     if f is None:
         raise _not_found("feature", old, [x.Name for x in H.features(d, sub=True)])
+    sw_version.note_edited(d, "rename")
     try:
         f.Name = new_name
     except Exception:  # noqa: BLE001 - late-bound put as a fallback

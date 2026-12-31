@@ -405,6 +405,7 @@ def dim_rename(doc, name, new_name=None, why=None):
     dm = _cast(d.Parameter(name), "IDimension")
     if dm is None:
         raise LookupError("dimension not found: %s" % name)
+    _H()._cad_tools._note_dim_edited(d, dm, name, "dim_rename")
     old, owner = name.split("@")[:2]
     if new_name and new_name != old:
         if d.Parameter("%s@%s" % (new_name, owner)) is not None:
@@ -437,6 +438,7 @@ def globals_set(doc, values):
     d = H._doc(doc)
     sw_guard.refuse_if_readonly("globals_set", d)
     sw_version.refuse_if_frozen(d, "globals_set")
+    sw_version.note_edited(d, "globals_set")
     was = H.swApp.ActiveDoc
     H.activate(d)                                           # SetEquation changes nothing in a document that is not the active one
     e = _eq(d)
@@ -952,6 +954,7 @@ def _draw(doc, name, plane, points, entities, relations, dims, refs, why, edit=N
     for r in relations:
         if not _known_rel(r[0]):
             raise ValueError("unknown relation %r (have along_x|y|z, same_x|y|z, %s)" % (r[0], ", ".join(sorted(_REL))))
+    sw_version.note_edited(d, "sketch_from_intent" if edit is None else "sketch_edit")
     H._sk_activate(d)
     before = {f.Name for f in H.features(d)}
     restore = H._sk_prefs_on()
@@ -1042,6 +1045,7 @@ def extrude_named(doc, sketch, name, depth_mm=None, depth_name="Depth", cut=Fals
     The depth dimensions get the names given. -> {feature, volume_mm3, bodies, errors}: read them."""
     sw_guard.refuse_if_readonly("extrude_named")
     H, d = _H(), _H()._doc(doc)
+    sw_version.note_edited(d, "extrude_named")
     fm = _cast(d.FeatureManager, "IFeatureManager")
     if toward:
         n = sketch["sketch"] if isinstance(sketch, dict) else sketch
@@ -1075,6 +1079,7 @@ def revolve_named(doc, sketch, name, cut=False, angle_deg=360, angle_name="Turn"
     """Revolves a sketch about its single construction line. Two angles = both ways from the sketch plane."""
     sw_guard.refuse_if_readonly("revolve_named")
     H, d = _H(), _H()._doc(doc)
+    sw_version.note_edited(d, "revolve_named")
     fm = _cast(d.FeatureManager, "IFeatureManager")
     with H.quiet(check_dialogs=False):
         _pick_sketch(d, sketch)
@@ -1090,6 +1095,7 @@ def sweep_named(doc, sketch, path_edge, name, cut=True):
     corner: read the volume."""
     sw_guard.refuse_if_readonly("sweep_named")
     H, d = _H(), _H()._doc(doc)
+    sw_version.note_edited(d, "sweep_named")
     fm = _cast(d.FeatureManager, "IFeatureManager")
     with H.quiet(check_dialogs=False):
         edge = _cast(_nearest_edge(d, path_edge).obj, "IEntity")
@@ -1113,6 +1119,7 @@ def fillet_named(doc, name, radius_mm, near, radius_name="R", tangent=True):
     """Constant fillet on the model edges at the given part points: near=[(x, y, z), ...] mm."""
     sw_guard.refuse_if_readonly("fillet_named")
     H, d = _H(), _H()._doc(doc)
+    sw_version.note_edited(d, "fillet_named")
     fm = _cast(d.FeatureManager, "IFeatureManager")
     with H.quiet(check_dialogs=False):
         refs = [_nearest_edge(d, p) for p in near]
@@ -1139,6 +1146,7 @@ def plane_named(doc, name, parallel_to, offset_mm=None, through=None, flip=False
     """A plane parallel to another one, at a named offset or through a sketch point (through=sketch_ref(...))."""
     sw_guard.refuse_if_readonly("plane_named")
     H, d = _H(), _H()._doc(doc)
+    sw_version.note_edited(d, "plane_named")
     fm = _cast(d.FeatureManager, "IFeatureManager")
     with H.quiet(check_dialogs=False):
         base = H.feature(d, parallel_to)
@@ -1523,6 +1531,7 @@ def fold_delete(doc, name, with_children=()):
     block = [k for k, t in kids.items() if t != "CombineBodies" and k not in goes]
     if block:
         raise RuntimeError("%s carries %s: move them to the original first, or list them in with_children" % (name, block))
+    sw_version.note_edited(d, "fold_delete")
     with H.quiet(check_dialogs=False):
         for k in with_children:
             if H.feature(d, k) is not None:

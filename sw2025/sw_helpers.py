@@ -1735,6 +1735,7 @@ def sketch_define(doc=None, sketches=None, equal="chain", align_centres=False, d
     d = _doc(doc)
     if d.GetType() != C.swDocPART:
         raise RuntimeError("sketch_define travaille piece par piece (document : %s)." % d.GetTitle())
+    sw_version.note_edited(d, "sketch_define")
     _sk_activate(d)
     snap = max(0.0, float(snap_um)) * 1e-6
     out = {"document": d.GetPathName()}
@@ -2064,6 +2065,7 @@ def sketch_spline_redraw(doc=None, nom=None, tol_mm=0.01, define=True, verify=Tr
     d = _doc(doc)
     if d.GetType() != C.swDocPART:
         raise RuntimeError("sketch_spline_redraw travaille dans une piece.")
+    sw_version.note_edited(d, "sketch_spline_redraw")
     _sk_activate(d)
     feat = None
     for f, parent in _sk_iter(d):
@@ -2268,6 +2270,7 @@ def sketch_delete_unused(doc=None, sketches=None, dossiers=None, dry_run=True, k
     out = {"supprimees": [], "refusees": refused, "a_supprimer": todo}
     if dry_run or not todo:
         return out
+    sw_version.note_edited(d, "sketch_delete_unused")
     d.ForceRebuild3(False)
     before = sketch_snapshot(d)
     ext = cast(d.Extension, "IModelDocExtension")

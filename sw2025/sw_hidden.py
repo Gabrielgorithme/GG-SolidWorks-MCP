@@ -95,7 +95,7 @@ def _visible(d):
 class _Run:
     def __init__(self, sw, cast):
         self.sw, self.cast = sw, cast
-        self.opened, self.activated, self.kept = [], [], {}
+        self.opened, self.activated, self.kept, self.converted = [], [], {}, []
         self.windows = {k for k, d in open_keys(sw, cast).items() if _visible(d)}       # before the script
 
 
@@ -219,7 +219,8 @@ def unsaved(d, look=True):
 def close_own(sw, cast, discard=False, look=True):
     """Close the documents scripts opened (never another one). One with unsaved changes only with discard=True, and
     then nothing is saved. -> {closed, left_unsaved, not_ours} (titles). For documents from an older SolidWorks also
-    converted (closed without saving: nothing but the conversion was found in them) and why_left {title: reason}."""
+    converted (closed without saving: nothing but the conversion was found in them), not_checked (what that does not
+    cover) and why_left {title: reason}."""
     closed, unsaved_, converted, why_left = [], [], [], {}
     for _ in range(500):
         rows = [r for r in describe_docs(sw, cast) if r["ours"] and r["title"] not in unsaved_ + closed]
@@ -245,7 +246,7 @@ def close_own(sw, cast, discard=False, look=True):
     left = describe_docs(sw, cast)
     out = {"closed": closed, "left_unsaved": unsaved_, "not_ours": [r["title"] for r in left if not r["ours"]]}
     if converted:
-        out["converted"] = converted
+        out.update(converted=converted, not_checked=sw_version.NOT_SEEN)
     if why_left:
         out["why_left"] = why_left
     return out
@@ -254,7 +255,8 @@ def close_own(sw, cast, discard=False, look=True):
 # ---------------------------------------------------------------- one script
 def begin(sw, cast):
     """From here on opens are hidden. Returns end() -> {"left_open": titles the script opened and left open,
-    "errors"}. Neither raises."""
+    "errors"}, and "converted": titles of the parts from an older SolidWorks that were closed with their assembly.
+    Neither raises."""
     global _script
     if _script is not None or not enabled():
         return lambda: {"left_open": [], "errors": []}
@@ -290,7 +292,7 @@ def begin(sw, cast):
             _ledger_update(sw, cast)
         except Exception as e:  # noqa: BLE001 - SolidWorks gone
             errs.append(f"{type(e).__name__}: {str(e)[:120]}")
-        return {"left_open": left, "errors": errs}
+        return {"left_open": left, "errors": errs, **({"converted": run.converted} if run.converted else {})}
     return end
 
 
@@ -427,8 +429,11 @@ def _closing(orig):
                 try:
                     kind, why = unsaved(d)
                     if kind in (sw_version.CLEAN, sw_version.CONVERTED):
-                        orig(self, d.GetTitle())
+                        title = d.GetTitle()
+                        orig(self, title)
                         run.kept.pop(c, None)
+                        if kind == sw_version.CONVERTED:
+                            run.converted.append(title)
                     else:
                         run.kept[c] = f"{d.GetTitle()} (came with {os.path.basename(kk)}, kept: {why})"
                 except Exception:  # noqa: BLE001

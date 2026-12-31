@@ -260,7 +260,7 @@ def _fast_on(sw):
         errs = thaw()
         h = end_hidden()  # après thaw : une fenêtre refermée doit redevenir normale si on la rouvre
         errs = errs + h["errors"]
-        restore.left_open = h["left_open"]
+        restore.left_open, restore.converted = h["left_open"], h.get("converted")
         try:
             sw.CommandInProgress = False
         except Exception:
@@ -272,7 +272,7 @@ def _fast_on(sw):
         except Exception:
             pass
         return errs
-    restore.left_open = []
+    restore.left_open, restore.converted = [], None
     return restore
 
 
@@ -577,6 +577,11 @@ def _run_script(code, fast, autocast, filename, out):
         if left and not fault:
             notes.append(f"this script left {len(left)} document(s) open: {left[:8]}. Close them when done: "
                          "`with opened(path) as d:`, close_doc(d), or close_own()")
+        gone = getattr(restore, "converted", None)
+        if gone:
+            more = f" and {len(gone) - 20} more" if len(gone) > 20 else ""
+            notes.append(f"closed without saving with the assembly or drawing that used them, because only the opening converted them "
+                         f"from an older SolidWorks: {gone[:20]}{more} (not checked: {sw_version.NOT_SEEN})")
         sw_types.set_enabled(old_ac)
     if known:  # close_own() seul : la liste pour le chien de garde est refaite
         sw_fault.record(pid, known.get("reason"), docs=sw_hidden.describe_docs(sw, _cast))

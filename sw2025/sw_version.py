@@ -12,9 +12,9 @@ SolidWorks can never open it again. The file would be lost for a PC that still r
 What a real edit is, as far as it can be known: there is no API that answers it for a converted document. So sw_hidden
 calls note_opened(d) right after a script's hidden open: update stamp, features, configurations, custom properties,
 equations, material, component places, drawing views. The same reading later means nothing of that changed.
-NOT seen by it: colours of a face or a feature, annotation texts, display states, saved views (NOT_SEEN; the helpers say
-so when they close such a document). A rebuild changes the update stamp, so a document that was only rebuilt cannot be
-told from an edited one. Every doubt keeps the document open.
+NOT seen by it: what NOT_SEEN lists, and saved views; whatever closes such a document says so. The helpers that edit call
+note_edited(d), so their own edits count even there. A rebuild changes the update stamp, so a document that was only
+rebuilt cannot be told from an edited one. Every doubt keeps the document open.
 """
 import os
 import re
@@ -24,10 +24,12 @@ CAD = (".sldprt", ".sldasm", ".slddrw", ".sldlfp", ".sldftp", ".prtdot", ".asmdo
 COPY, REFERENCES = 2, 4          # swSaveAsOptions_Copy, swSaveAsOptions_SaveReferenced
 MAX_NOTED = 60                   # documents read after one open; the rest are never closed as "only converted"
 CLEAN, CONVERTED, EDITED, UNKNOWN = "clean", "converted", "edited", "unknown"
-NOT_SEEN = "colours of faces and features, annotation texts and display states are not checked"
+NOT_SEEN = ("names of dimensions, colours of faces and features, summary information, cut-list properties, "
+            "descriptions of configurations, visibility of components, annotation texts, display states")
 
 _state = {"sw": None, "cast": None, "allow": 0, "old": None}
 _seen = {}                       # document key -> its reading right after the conversion
+_edited = {}                     # document key -> the helper that edited it since it was opened
 
 
 class UpgradeRefused(RuntimeError):
@@ -38,6 +40,7 @@ def bind(sw, cast):
     """Done by the server for each script: an override left open by an earlier one ends here."""
     if _state["sw"] is not sw:
         _seen.clear()
+        _edited.clear()
     _state.update(sw=sw, cast=cast, allow=0, old=None)
 
 
@@ -275,11 +278,20 @@ def _look(d):
 def note_opened(d, key=None):
     """Right after a script opened d without a window: remember what a document converted by that open looks like."""
     try:
+        _edited.pop(key or _norm(d.GetPathName()), None)
         if d.GetSaveFlag() and converted(d):
             seen = _look(d)
             if seen is not None:
                 _seen[key or _norm(d.GetPathName())] = seen
     except Exception:  # noqa: BLE001 - a missing note only means that the document is kept open later
+        pass
+
+
+def note_edited(d, what):
+    """A helper is about to edit d: what it changes is not always something a reading shows."""
+    try:
+        _edited[_norm(d.GetPathName())] = what
+    except Exception:  # noqa: BLE001 - closing
         pass
 
 
@@ -289,8 +301,9 @@ def forget(key):
 
 
 def prune(open_keys):
-    for k in [k for k in _seen if k not in open_keys]:
-        del _seen[k]
+    for notes in (_seen, _edited):
+        for k in [k for k in notes if k not in open_keys]:
+            del notes[k]
 
 
 def unsaved(d, look=True):
@@ -301,6 +314,8 @@ def unsaved(d, look=True):
         return CLEAN, ""
     if not converted(d):
         return EDITED, "unsaved changes"
+    if _norm(d.GetPathName()) in _edited:
+        return EDITED, f"edited by {_edited[_norm(d.GetPathName())]} since it was opened"
     was = _seen.get(_norm(d.GetPathName()))
     if was is None or not look:
         return UNKNOWN, ("converted from an older SolidWorks when it was opened; there is no reading of it from that "
