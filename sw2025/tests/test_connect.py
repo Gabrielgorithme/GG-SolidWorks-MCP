@@ -67,5 +67,20 @@ class Connect(unittest.TestCase):
             pick({})
 
 
+class SharedValue(unittest.TestCase):
+    def test_zero_in_the_other_configurations_means_the_same_value(self):
+        import cad_tools
+        self.assertEqual(cad_tools._shared_value({"Default": 0.0, "Long": 0.017, "C3": 0.0}), {"Default": 0.017, "Long": 0.017, "C3": 0.017})
+        self.assertEqual(cad_tools._shared_value({"Default": 0.012, "Long": 0.02}), {"Default": 0.012, "Long": 0.02})
+        self.assertEqual(cad_tools._shared_value({"Default": 0.0, "Long": 0.0}), {"Default": 0.0, "Long": 0.0})
+
+
+class LastSave(unittest.TestCase):
+    def test_a_file_written_for_2025_by_2027_is_a_2025_file(self):  # seen live on 31 December 2026
+        self.assertEqual(server.sw_version._major(("18000[2024/232]", "20000[2026/280]", "18000[2026/280]")), 18000)
+        self.assertEqual(server.sw_version._major(("18000[2026/280]", "20000[2026/280]")), 20000)
+        self.assertIsNone(server.sw_version._major(None))
+
+
 if __name__ == "__main__":
     unittest.main()

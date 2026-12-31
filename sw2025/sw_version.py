@@ -70,9 +70,10 @@ def _is_cad(p):
 
 
 def _major(history):
-    """Release code of the newest entry: ("17000[2024/100]", "18000[2025/60]") -> 18000."""
+    """Release code of the last save: ("17000[2024/100]", "18000[2025/60]") -> 18000. The last entry, not the highest:
+    a file SolidWorks 2027 wrote for 2025 ends with "20000[2026/280]", "18000[2026/280]" and opens in 2025."""
     codes = [int(m.group()) for m in (re.match(r"\s*\d+", str(x)) for x in history or ()) if m]
-    return max(codes) if codes else None
+    return codes[-1] if codes else None
 
 
 def file_year(path):

@@ -1712,7 +1712,14 @@ def _values_by_config(d, dm, name):
             raise RuntimeError(f"{name}: its value in configuration {c} could not be read, so it could not be put back "
                                "either; nothing was changed. For a dimension of a component, open that part and set it there.")
         out[c] = v
-    return out
+    return _shared_value(out)
+
+
+def _shared_value(values):
+    """One value shared by every configuration reads as that value in the active one and 0 in the others (seen live in
+    SolidWorks 2027): putting those zeros back would be wrong. As soon as one configuration differs, each reads its own."""
+    set_ones = [v for v in values.values() if v]
+    return dict.fromkeys(values, set_ones[0]) if len(set_ones) == 1 else values
 
 
 def _err_set(d):
