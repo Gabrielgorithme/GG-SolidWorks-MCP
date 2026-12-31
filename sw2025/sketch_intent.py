@@ -1161,7 +1161,11 @@ def edit_test(doc, changes):
                 old = r["value_" + unit]
             else:
                 unit, old = "mm", _value(c, "=" + n)[0]
-            put(n, val, unit)
+            try:
+                put(n, val, unit)
+            except RuntimeError as e:                      # SolidWorks refused the value: nothing moved
+                rows.append({"dimension": n, "old": round(old, 4), "new": val, "unit": unit, "errors": [str(e)], "ok": False})
+                continue
             err = [e for e in H.whats_wrong(c) if e not in e0]
             v1, b1, s1 = _vol(c), _box(c), _spread(c)
             loose = [f.Name for f, p in H._sk_iter(c) if not H._sk_is_inherited(f, p)

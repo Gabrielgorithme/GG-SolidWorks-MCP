@@ -206,6 +206,60 @@ class Helpers(unittest.TestCase):
             ct.sweep(None, ("translate", "Tensioner-1", (1, 0, 0)), [1, 2, 3], [boom])
         self.assertEqual(c.t[9], 0)  # put back
 
+    def dimension(self, refuse=(), bad_above=None):
+        """The mock document with one length, D1@S, that has its own value in each of two configurations (m)."""
+        vals = {"Short": 0.010, "Long": 0.020}
+
+        class Dim:
+            FullName, DrivenState, ReadOnly = "D1@S@Part", 0, False
+
+            def GetType(self):
+                return 0
+
+            @property
+            def SystemValue(self):
+                return vals["Short"]
+
+            def GetSystemValue3(self, which, names):
+                return (vals.get(names[0]),) if which == 3 else None
+
+            def SetSystemValue3(self, v, which, names):
+                if which in refuse:
+                    return 3
+                for c in {1: ["Short"], 2: list(vals), 3: names}[which]:
+                    vals[c] = v
+                return 0
+        self.doc.Parameter = lambda n: Dim()
+        self.doc.GetConfigurationNames = lambda: tuple(vals)
+        if bad_above is not None:
+            sys.modules["sw_helpers"].whats_wrong = lambda d=None: (
+                [{"fonction": "Fillet1", "code": 1}] if max(vals.values()) > bad_above else [])
+        return vals
+
+    def test_set_dim_puts_back_each_configurations_own_value(self):
+        vals = self.dimension(bad_above=0.025)
+        with self.assertRaisesRegex(RuntimeError, "Fillet1"):
+            ct.set_dim(None, "D1@S", value_mm=30, all_configs=True)
+        self.assertEqual(vals, {"Short": 0.010, "Long": 0.020})
+        ct.set_dim(None, "D1@S", value_mm=15, all_configs=True)
+        self.assertEqual(vals, {"Short": 0.015, "Long": 0.015})
+
+    def test_set_dim_raises_when_solidworks_refuses(self):
+        vals = self.dimension(refuse=(1, 2))
+        for all_configs in (False, True):
+            with self.assertRaisesRegex(RuntimeError, "refused the value for D1@S"):
+                ct.set_dim(None, "D1@S", value_mm=30, all_configs=all_configs)
+        with self.assertRaisesRegex(RuntimeError, "refused the value"):
+            ct.sweep(driver=("dim", "D1@S"), values=[30], restore=False)
+        self.assertEqual(vals, {"Short": 0.010, "Long": 0.020})
+
+    def test_set_dim_changes_nothing_when_a_configuration_cannot_be_read(self):
+        vals = self.dimension()
+        self.doc.GetConfigurationNames = lambda: ("Short", "Other")
+        with self.assertRaisesRegex(RuntimeError, "Other could not be read"):
+            ct.set_dim(None, "D1@S", value_mm=30, all_configs=True)
+        self.assertEqual(vals, {"Short": 0.010, "Long": 0.020})
+
     def test_sweep_rows_and_min(self):
         c = self.comps[0]
         ct._transform = lambda comp: list(comp.t)

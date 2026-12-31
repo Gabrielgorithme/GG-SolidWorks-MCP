@@ -1510,6 +1510,27 @@ def dim(doc=None, name=None):
     return _dim_read(_dim_obj(d, name), name)
 
 
+def _set_value(dm, name, value, which, names=None):
+    """SetSystemValue3, raising with SolidWorks' reason when it refuses the value (names: the configurations of which=3)."""
+    st = dm.SetSystemValue3(float(value), which, names)
+    if st:
+        raise RuntimeError(f"SolidWorks refused the value for {name}: "
+                           f"{_H().enum_name('swSetValueReturnStatus_e', st)} (status {st})")
+
+
+def _values_by_config(d, dm, name):
+    """{configuration: value} of a dimension, in SI units."""
+    out = {}
+    for c in d.GetConfigurationNames() or ():
+        v = dm.GetSystemValue3(3, [c])  # swSetValue_InSpecificConfigurations
+        v = v[0] if isinstance(v, (tuple, list)) and v else v
+        if not isinstance(v, (int, float)):
+            raise RuntimeError(f"{name}: its value in configuration {c} could not be read, so it could not be put back "
+                               "either; nothing was changed. For a dimension of a component, open that part and set it there.")
+        out[c] = v
+    return out
+
+
 def _err_set(d):
     H = _H()
     return {(e["fonction"], e["code"]) for e in H.whats_wrong(d)}
@@ -1521,7 +1542,9 @@ def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_
     """Set a dimension in this configuration (all_configs=True: all), rebuild with
     EditRebuild3 (never ForceRebuild3, which re-solves flexible subassemblies) inside
     quiet(), and compare What's Wrong before and after. If the rebuild adds errors and
-    revert_on_error, the old value is put back and RuntimeError says which errors.
+    revert_on_error, the old value is put back (all_configs: each configuration's own)
+    and RuntimeError says which errors. RuntimeError too when SolidWorks refuses the
+    value (driven, out of range, frozen feature...).
     value_mm / value_deg, or value in SI units (m, rad).
     Returns {name, old, new, unit, rebuild_ok, new_errors}. Nothing is saved."""
     sw_guard.refuse_if_readonly("set_dim")
@@ -1539,24 +1562,40 @@ def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_
                 raise ValueError(f"{name} is a length: give value_mm")
             value = value_mm * 1e-3
     old = dm.SystemValue
-    which = 2 if all_configs else 1  # swSetValue_InAllConfigurations / InThisConfiguration
+    olds = _values_by_config(d, dm, name) if all_configs else None
+    unit = "deg" if angular else "mm"
+    conv = (lambda v: round(math.degrees(v), 6)) if angular else (lambda v: round(v * 1e3, 6))
+
+    def put_back():
+        lost = []
+        for c, v in (olds or {None: old}).items():
+            try:
+                _set_value(dm, name, v, 3 if olds else 1, [c] if olds else None)
+            except RuntimeError as ex:  # the other configurations still get theirs
+                lost.append(f"{c or 'this configuration'} (was {conv(v)} {unit}): {ex}")
+        if lost:
+            raise RuntimeError("set_dim could NOT put the old value back in " + "; ".join(lost))
     before = _err_set(d)
-    st = dm.SetSystemValue3(float(value), which, None)
+    try:
+        _set_value(dm, name, value, 2 if all_configs else 1)  # swSetValue_InAllConfigurations / InThisConfiguration
+    except RuntimeError:
+        if olds and _values_by_config(d, dm, name) != olds:  # taken in some configurations only
+            put_back()
+        raise
     ok = True
     if rebuild:
         with quiet(check_dialogs=False):
             ok = bool(d.EditRebuild3())
     added = sorted(_err_set(d) - before) if rebuild else []
-    unit = "deg" if angular else "mm"
-    conv = (lambda v: round(math.degrees(v), 6)) if angular else (lambda v: round(v * 1e3, 6))
     res = {"name": name, "old": conv(old), "new": conv(_dim_obj(d, name).SystemValue), "unit": unit,
-           "status": st, "rebuild_ok": ok, "new_errors": [{"feature": f, "code": c} for f, c in added]}
+           "status": 0, "rebuild_ok": ok, "new_errors": [{"feature": f, "code": c} for f, c in added]}
     if added and revert_on_error:
-        dm.SetSystemValue3(float(old), which, None)
+        put_back()
         with quiet(check_dialogs=False):
             d.EditRebuild3()
+        back = {c: conv(v) for c, v in olds.items()} if olds else res["old"]
         raise RuntimeError(f"set_dim {name} -> {res['new']} {unit} added rebuild errors {res['new_errors']}; "
-                           f"reverted to {res['old']} {unit}. Errors left now: {H.whats_wrong(d)}")
+                           f"reverted to {back} {unit}. Errors left now: {H.whats_wrong(d)}")
     return res
 
 
@@ -1827,7 +1866,7 @@ def sweep(asm=None, driver=None, values=(), measure=(), restore=True, max_steps=
         old = dm.SystemValue
 
         def apply(v):
-            dm.SetSystemValue3(math.radians(v) if angular else v * 1e-3, 1, None)
+            _set_value(dm, driver[1], math.radians(v) if angular else v * 1e-3, 1)
             with quiet(check_dialogs=False):
                 d.EditRebuild3()
 
