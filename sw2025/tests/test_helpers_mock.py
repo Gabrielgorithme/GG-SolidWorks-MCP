@@ -323,12 +323,12 @@ class Helpers(unittest.TestCase):
             ct.sweep(None, ("translate", "Tensioner-1", (1, 0, 0)), [1, 2, 3], [boom])
         self.assertEqual(c.t[9], 0)  # put back
 
-    def dimension(self, refuse=(), bad_above=None):
+    def dimension(self, refuse=(), bad_above=None, owner="Asm.Assembly"):
         """The mock document with one length, D1@S, that has its own value in each of two configurations (m)."""
         vals = {"Short": 0.010, "Long": 0.020}
 
         class Dim:
-            FullName, DrivenState, ReadOnly = "D1@S@Part", 0, False
+            FullName, DrivenState, ReadOnly = "D1@S@" + owner, 0, False
 
             def GetType(self):
                 return 0
@@ -346,7 +346,8 @@ class Helpers(unittest.TestCase):
                 for c in {1: ["Short"], 2: list(vals), 3: getattr(names, "value", None)}[which]:
                     vals[c] = v
                 return 0
-        self.doc.Parameter = lambda n: Dim()
+        self.doc.Parameter, self.doc.GetPathName = lambda n: Dim(), lambda: "C:\\j\\Asm.SLDASM"
+        sys.modules["sw_helpers"].docs = lambda: [self.doc]
         self.doc.GetConfigurationNames = lambda: tuple(vals)
         if bad_above is not None:
             sys.modules["sw_helpers"].whats_wrong = lambda d=None: (
@@ -359,6 +360,21 @@ class Helpers(unittest.TestCase):
             ct.set_dim(None, "D1@S", value_mm=30, all_configs=True)
         self.assertEqual(vals, {"Short": 0.010, "Long": 0.020})
         ct.set_dim(None, "D1@S", value_mm=15, all_configs=True)
+        self.assertEqual(vals, {"Short": 0.015, "Long": 0.015})
+
+    def test_set_dim_of_a_component_uses_the_parts_configurations(self):
+        vals = self.dimension(bad_above=0.025, owner="Arm.Part")
+        self.doc.GetConfigurationNames = lambda: ("Assembled",)
+        with self.assertRaisesRegex(RuntimeError, "Arm.Part, which is not among"):
+            ct.set_dim(None, "D1@S@Arm-1", value_mm=15, all_configs=True)
+        self.assertEqual(vals, {"Short": 0.010, "Long": 0.020})
+        part, asm = (types.SimpleNamespace(GetPathName=lambda p=p: p, GetType=lambda k=k: k, GetConfigurationNames=lambda c=c: c)
+                     for p, k, c in (("C:\\j\\Arm.SLDPRT", 1, tuple(vals)), ("C:\\j\\Arm.SLDASM", 2, ("Other",))))
+        sys.modules["sw_helpers"].docs = lambda: [self.doc, asm, part]
+        with self.assertRaisesRegex(RuntimeError, "Fillet1"):
+            ct.set_dim(None, "D1@S@Arm-1", value_mm=30, all_configs=True)
+        self.assertEqual(vals, {"Short": 0.010, "Long": 0.020})
+        ct.set_dim(None, "D1@S@Arm-1", value_mm=15, all_configs=True)
         self.assertEqual(vals, {"Short": 0.015, "Long": 0.015})
 
     def test_set_dim_raises_when_solidworks_refuses(self):

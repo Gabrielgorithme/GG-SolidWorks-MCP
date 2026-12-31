@@ -1670,8 +1670,24 @@ def _set_value(dm, name, value, which, names=None):
                            f"{_H().enum_name('swSetValueReturnStatus_e', st)} (status {st})")
 
 
+def _dim_owner(d, dm, name):
+    """The document a dimension belongs to: "D1@Sketch1@Part-1" of an assembly is one of the part's, and has a value in
+    each configuration of the part, not of the assembly."""
+    if d.GetType() == 1:
+        return d
+    model = dm.FullName.split("@")[-1]                          # "D1@Sketch1@Part4.Part"
+    stem, _, kind = model.rpartition(".")
+    for x in [d, *_H().docs()]:
+        p = x.GetPathName()
+        if (os.path.splitext(os.path.basename(p))[0] or x.GetTitle()).lower() == stem.lower() \
+                and x.GetType() == {"part": 1, "assembly": 2, "drawing": 3}.get(kind.lower()):
+            return x
+    raise RuntimeError(f"{name} belongs to {model}, which is not among the open documents; nothing was changed. "
+                       "Open that document and set the dimension there.")
+
+
 def _values_by_config(d, dm, name):
-    """{configuration: value} of a dimension, in SI units."""
+    """{configuration: value} of a dimension, in SI units. d: the document that holds it."""
     out = {}
     for c in d.GetConfigurationNames() or ():
         v = dm.GetSystemValue3(3, _array(pythoncom.VT_BSTR, [c]))  # swSetValue_InSpecificConfigurations
@@ -1691,7 +1707,8 @@ def _err_set(d):
 @_logged
 def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_configs=False,
             rebuild=True, revert_on_error=True):
-    """Set a dimension in this configuration (all_configs=True: all), rebuild with
+    """Set a dimension in this configuration (all_configs=True: all; for a dimension
+    of a component, "D1@Sketch1@Part-1", those of the part), rebuild with
     EditRebuild3 (never ForceRebuild3, which re-solves flexible subassemblies) inside
     quiet(), and compare What's Wrong before and after. If the rebuild adds errors and
     revert_on_error, the old value is put back (all_configs: each configuration's own)
@@ -1715,7 +1732,8 @@ def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_
                 raise ValueError(f"{name} is a length: give value_mm")
             value = value_mm * 1e-3
     old = dm.SystemValue
-    olds = _values_by_config(d, dm, name) if all_configs else None
+    own = _dim_owner(d, dm, name) if all_configs else d
+    olds = _values_by_config(own, dm, name) if all_configs else None
     unit = "deg" if angular else "mm"
     conv = (lambda v: round(math.degrees(v), 6)) if angular else (lambda v: round(v * 1e3, 6))
 
@@ -1732,7 +1750,7 @@ def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_
     try:
         _set_value(dm, name, value, 2 if all_configs else 1)  # swSetValue_InAllConfigurations / InThisConfiguration
     except RuntimeError:
-        if olds and _values_by_config(d, dm, name) != olds:  # taken in some configurations only
+        if olds and _values_by_config(own, dm, name) != olds:  # taken in some configurations only
             put_back()
         raise
     ok = True
