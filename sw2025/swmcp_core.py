@@ -1,5 +1,5 @@
 """
-Pure logic of the SolidWorks 2025 MCP server: result envelope, error classes with a
+Pure logic of the MCP server for SolidWorks 2025 and later: result envelope, error classes with a
 next step, output cap, dialog filter, tree summary. No COM import here, so all of it
 is unit-tested without SolidWorks (tests/test_core.py).
 

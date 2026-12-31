@@ -19,7 +19,7 @@ Les deux versions ont les mêmes outils et les mêmes fonctions utilitaires dans
 - un mode fast (`CommandInProgress`, environ 18 à 27 fois plus rapide hors processus) ;
 - des tâches de fond pour les scripts longs.
 
-Seule l'écriture des appels COM diffère : objets typés en 2025, liaison tardive en 2017.
+Seule l'écriture des appels COM diffère : objets typés en 2025 et suivantes, liaison tardive en 2017.
 
 Installation : voir le README du dossier choisi.
 
@@ -33,7 +33,7 @@ Le dossier [`skills/`](skills/) contient les skills qui apprennent à Claude à 
 |---|---|---|
 | [`solidworks-eclate-nomenclature-erp`](skills/solidworks-eclate-nomenclature-erp/SKILL.md) | sw2017 | Mise en plan éclatée d'un luminaire : vue éclatée, nomenclature aux codes ERP, bulles (chemin rapide `eclate()`) |
 | [`solidworks-2017-plan-fabrication`](skills/solidworks-2017-plan-fabrication/SKILL.md) | sw2017 | Plan de fabrication d'une pièce pour un sous-traitant : vues, coupes, cotation |
-| [`solidworks-2025-mcp`](skills/solidworks-2025-mcp/SKILL.md) | sw2025 | Travailler dans SolidWorks 2025 : vérifications, pièges de l'API, contraintes, déplacement de fichiers |
+| [`solidworks-2025-mcp`](skills/solidworks-2025-mcp/SKILL.md) | sw2025 | Travailler dans SolidWorks 2025 et suivantes : vérifications, pièges de l'API, contraintes, déplacement de fichiers |
 | [`solidworks-rehearse-replay`](skills/solidworks-rehearse-replay/SKILL.md) | sw2025 | Mettre au point une modification sur des copies (second PC), puis la rejouer une fois à l'identique sur les vrais fichiers |
 
 Les skills sont génériques : chemins, codes article et conventions d'entreprise sont dans `sw2017/eclate_config.py` (local, hors git).

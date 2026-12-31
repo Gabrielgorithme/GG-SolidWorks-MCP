@@ -20,4 +20,4 @@ Python's `shutil` and `os` are not stopped by the server's write guard: check th
 SolidWorks can't open two documents with the same file name, and it takes a reference from a document already open before the one beside the file. To work on a copy, rename it (`copy_to_scratch` does) and close the original first.
 
 ## Closing windows
-`swApp.CloseDoc(title)` on a document an open assembly uses closes only its window. Never close a document with unsaved changes I didn't make: `close_doc(d)` refuses by default.
+`swApp.CloseDoc(title)` on a document an open assembly uses closes only its window. Never close a document with unsaved changes I didn't make: `close_doc(d)` refuses by default. A file from an older SolidWorks counts as unsaved from the start: `save_state(d)`.

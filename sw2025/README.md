@@ -8,7 +8,7 @@ Même principe que [sw2017](../sw2017/README.md) : Claude écrit lui-même les a
 
 | Outil | Rôle |
 |---|---|
-| `sw_ping` | Appel léger : SolidWorks répond-il, document actif (titre, type, chemin, modifié), boîtes de dialogue, et `next` (`ok`, `busy_wait`, `close_dialog`, `sw_not_running`) avec une phrase d'aide. Répond tout de suite si une tâche occupe SolidWorks. |
+| `sw_ping` | Appel léger : SolidWorks répond-il, document actif (titre, type, chemin, modifié, `converted` s'il vient d'une version plus ancienne), boîtes de dialogue, et `next` (`ok`, `busy_wait`, `close_dialog`, `sw_not_running`) avec une phrase d'aide. Répond tout de suite si une tâche occupe SolidWorks. |
 | `sw_run_script(code="", path="", fast=True, wait_s=0, raw=False, autocast=True)` | Exécute du Python avec SolidWorks connecté (variables et fonctions ci-dessous). `path` exécute un fichier `.py` (les numéros de ligne des erreurs renvoient au fichier). `wait_s=0` = valeur par défaut du serveur. |
 | `sw_job_result(job_id=0, wait_s=0, raw=False)` | Suite d'un script passé en tâche de fond. `job_id=0` liste les tâches. |
 | `sw_tree(detail="summary", max_components=500, with_mates, with_refs)` | Audit du document actif en un appel. `summary` : compteurs et seulement ce qui est à voir ; `full` : tout. |
@@ -32,7 +32,7 @@ Même principe que [sw2017](../sw2017/README.md) : Claude écrit lui-même les a
 - `ok` : le nom du champ est stable (des clients s'y fient).
 - `state` : `done`, `running` (encore en cours après `wait_s`, appeler `sw_job_result(job_id)`), `queued`, `unknown_job`.
 - `data` : la variable `result` du script, si elle est sérialisable en JSON (flottants arrondis à 6 décimales). Les clés des fonctions utilitaires disent leur unité (`_mm`, `_mm3`, `_g`, `_deg`).
-- `error.kind` : `wrong_api_name`, `type_mismatch` (avec `signature`, la signature installée des méthodes de la ligne), `cast_failed`, `none_result`, `tuple_result`, `late_bound`, `member_not_found`, `not_found` (avec les noms proches), `wrong_arguments`, `dialog_open`, `sw_gone`, `read_only`, `read_only_server`, `denied_path`, `module_missing`, `name_error`, `syntax_error`, `script_error`... ; `hint` dit quoi faire ensuite.
+- `error.kind` : `wrong_api_name`, `type_mismatch` (avec `signature`, la signature installée des méthodes de la ligne), `cast_failed`, `none_result`, `tuple_result`, `late_bound`, `member_not_found`, `not_found` (avec les noms proches), `wrong_arguments`, `dialog_open`, `sw_gone`, `read_only`, `read_only_server`, `denied_path`, `old_format`, `module_missing`, `name_error`, `syntax_error`, `script_error`... ; `hint` dit quoi faire ensuite.
 - Sortie plafonnée à `SWMCP_MAX_OUTPUT` caractères (début + fin gardés) ; la sortie complète est écrite dans le fichier `output_file`, `truncated: true`.
 - `raw=True` rend l'ancien texte (`--- ERREUR ---` + trace).
 
@@ -40,7 +40,7 @@ Rejoué sur les 495 scripts en échec du journal d'appels des agents (deux semai
 
 ## Typage automatique
 
-Les membres que l'API déclare `object` mais qui rendent toujours la même interface (`ActiveDoc`, `FirstFeature`, `GetNextFeature`, `FeatureByName` des pièces et assemblages, `GetBodies2`, `GetFaces`, `GetSurface`, `GetModelDoc2`, `SelectionManager`, les créateurs de `IMathUtility`, `GetInterferences`... environ 75, voir [sw_types.py](sw_types.py)) reviennent déjà typés. `cast()` reste valable et sans effet sur un objet déjà typé. Désactivé pour un script écrit en style « liaison tardive » (méthodes lues sans parenthèses, comme `f.GetTypeName2`), par `autocast=False`, ou pour tout le serveur par `SWMCP_AUTOCAST=0`. `Extension`, `FeatureManager` et `SketchManager` sont déjà typés par la bibliothèque (leur `cast()` est inutile mais sans effet). Les retours dont le type dépend de l'objet (`GetSpecificFeature2` → `IMate2` ou autre, `GetDefinition`, `GetSelectedObject6`) se passent toujours par `cast()`.
+Les membres que l'API déclare `object` mais qui rendent toujours la même interface (`ActiveDoc`, `FirstFeature`, `GetNextFeature`, `FeatureByName` des pièces et assemblages, `GetBodies2`, `GetFaces`, `GetSurface`, `GetModelDoc2`, `SelectionManager`, les créateurs de `IMathUtility`, `GetInterferences`... environ 150, voir [sw_types.py](sw_types.py)) reviennent déjà typés. `cast()` reste valable et sans effet sur un objet déjà typé. Désactivé pour un script écrit en style « liaison tardive » (méthodes lues sans parenthèses, comme `f.GetTypeName2`), par `autocast=False`, ou pour tout le serveur par `SWMCP_AUTOCAST=0`. `Extension`, `FeatureManager` et `SketchManager` sont déjà typés par la bibliothèque (leur `cast()` est inutile mais sans effet). Les retours dont le type dépend de l'objet (`GetSpecificFeature2` → `IMate2` ou autre, `GetDefinition`, `GetSelectedObject6`) se passent toujours par `cast()`.
 
 ## Vitesse : mode fast
 
@@ -93,13 +93,31 @@ Pour des agents, régler le client et le serveur ensemble, par exemple `MCP_TOOL
 
 ## Lecture seule et dossiers interdits
 
-Avec `SWMCP_READONLY=1` (ou `server.py --readonly`), le serveur refuse, avec `error.kind = "read_only_server"` :
+Avec `SWMCP_READONLY=1` (ou `server.py --readonly`), le serveur refuse (sauf pour la copie jetable sur laquelle `patch_audit` et `edit_test` travaillent), avec `error.kind = "read_only_server"` :
 
 - tous les enregistrements, « enregistrer sous », exports et copies de documents de l'API (`Save*`, `SaveAs*`, `Extension.SaveAs*`, `SaveToFile*`, `ExportToDWG*`, `SavePackAndGo`, `CopyDocument`, `MoveDocument`...), interceptés dans les enveloppes générées, quel que soit le script ;
 - les fonctions qui modifient ou écrivent un modèle : `save_verified`, `save_watched`, `save_dirty`, `export_step`, `backup_zip`, `set_dim`, `rename`, `fillet_reapply`, `sketch_define`, `sketch_spline_redraw`, `sketch_delete_unused`, celles de `sketch_intent.py` sauf `sketch_quality`, `patch_audit`, `edit_test` et `shape_*` (leurs modes `dry_run` restent permis) ;
 - `open()` d'un fichier SolidWorks en écriture.
 
 `open_doc` ouvre alors toujours en lecture seule. Les mesures, la relecture et `sweep` (qui remet tout en place et ne reconstruit pas) restent disponibles. `SWMCP_DENY_PATHS` s'applique dans tous les modes : aucun enregistrement, export, copie ou `open()` en écriture sous ces dossiers (`error.kind = "denied_path"`). C'est une protection contre les erreurs, pas un bac à sable : un script qui écrit exprès par `os` ou `shutil` n'est pas arrêté.
+
+## Fichiers d'une version plus ancienne
+
+SolidWorks convertit un fichier plus ancien en mémoire dès son ouverture. Rien n'est écrit, mais le document est marqué « modifié » ; un enregistrement l'écrirait au format de la version en cours, et **l'ancienne version ne pourrait plus jamais l'ouvrir**. [sw_version.py](sw_version.py) :
+
+- **Enregistrer est refusé** (`error.kind = "old_format"`, le message nomme le fichier) : `save_verified`, `save_watched`, `save_dirty` et tout enregistrement direct (`Save3`, `SaveAs3` sur le même fichier, `CheckpointConvertedDocument`...), y compris un assemblage ou un plan qui utilise des pièces ouvertes et converties. Un document neuf, une copie sous un autre nom et un export ne sont pas concernés.
+- **Passer outre**, seulement si l'utilisateur veut convertir ses fichiers : `save_verified(d, upgrade=True)`, `save_dirty(upgrade=True)`, ou `with allow_upgrade():` autour d'un appel direct.
+- **Fermer** : `close_own`, `close_doc` et `reload` ferment un document seulement converti, et le disent. Aucune API ne distingue une conversion d'une vraie modification : le serveur compare avec une lecture faite à l'ouverture (fonctions, configurations, propriétés, équations, matériau, positions des composants, vues). Un doute (document reconstruit, ou montré dans une fenêtre) laisse le document ouvert, avec la raison. Couleurs de faces et de fonctions, textes d'annotations et états d'affichage ne sont pas comparés.
+- `save_state(d)` rend `{dirty, converted, real_edit, why, would_upgrade}`. `sw_ping` et `sw` portent `converted` / `active_converted`, `sw_tree` porte `converti`.
+
+## SolidWorks 2027
+
+Le même serveur sert pour 2025 et pour 2027. Un membre d'API absent de la version installée est ignoré, ou donne un message clair. Ce qui suit vient de l'aide et de la bibliothèque de types de 2027 ; **rien n'a encore été essayé sur un SolidWorks 2027 en marche** :
+
+- `comp("Sous-1/Piece-1")` demande d'abord le nom exact à SolidWorks (`GetComponentByName2`), puis parcourt la liste comme avant ;
+- `check_older_version(d, 2025)` (2026 SP3 et suivantes) dit ce qui empêche ou dégrade un enregistrement pour une version plus ancienne, sans boîte de dialogue ;
+- `save_as_older(d, chemin, 2025)` écrit une copie pour une version plus ancienne, seulement dans des fichiers neufs ; les pièces d'un assemblage y sont écrites à côté sous le nom `<nom>_2025` ;
+- un modèle figé (`SaveAndFreeze`) refuse `set_dim`, `sketch_edit`, `fold_delete` et `globals_set` avec un message clair.
 
 ## Variables et fonctions dans `sw_run_script`
 
@@ -132,7 +150,7 @@ Fonctions utilitaires préchargées ([sw_helpers.py](sw_helpers.py), aussi acces
 | `cylinders(comp)` | faces cylindriques avec origine, axe (repère assemblage) et rayon |
 | `coaxial(comp_a, comp_b, tol=1e-5)` | paires de faces cylindriques coaxiales entre deux composants |
 | `snapshot_positions()` / `compare_positions(avant, apres)` | photo des positions et liste des composants qui ont bougé |
-| `save_dirty(dry_run=False)` | enregistre les documents modifiés et nommés (pièces, puis assemblages, puis plans). Seulement avec l'accord de l'utilisateur. |
+| `save_dirty(dry_run=False, upgrade=False)` | enregistre les documents modifiés et nommés (pièces, puis assemblages, puis plans), sauf ceux d'une version plus ancienne. Seulement avec l'accord de l'utilisateur. |
 | `timed("label")` | `with timed("scan"): ...` affiche la durée |
 | `tree(doc=None)` | le dict renvoyé par `sw_tree` |
 | `patch_audit`, `sketch_edit`, `fold_delete`, `sketch_quality`, `sketch_from_intent`, `edit_test`, ... | corriger l'esquisse d'origine au lieu d'empiler, dessiner des esquisses modifiables à la main : voir [docs/SKETCH_INTENT.md](docs/SKETCH_INTENT.md) |
@@ -143,7 +161,7 @@ Boîte à outils pour agents ([cad_tools.py](cad_tools.py), préchargée aussi) 
 | Fonction | Rend |
 |---|---|
 | `comp(nom)` / `comps(asm, motif)` | un composant (nom exact, dernier segment, insensible à la casse, instance unique ; ambiguïté signalée) / ceux dont le nom correspond au motif |
-| `dim(doc, "D1@Esquisse1")` / `set_dim(doc, nom, value_mm=..., value_deg=...)` | `{value_mm ou value_deg, driven, read_only}` / change, reconstruit (`EditRebuild3` sous `quiet()`), annule si de nouvelles erreurs apparaissent ; n'enregistre pas |
+| `dim(doc, "D1@Esquisse1")` / `set_dim(doc, nom, value_mm=..., value_deg=...)` | `{value_mm ou value_deg, driven, read_only}` / change, reconstruit (`EditRebuild3` sous `quiet()`), annule si de nouvelles erreurs apparaissent (`all_configs=True` : chaque configuration retrouve sa valeur), lève une erreur si SolidWorks refuse la valeur ; n'enregistre pas |
 | `mass(x)` | `{mass_g, volume_mm3, area_mm2, com_mm, density_kg_m3, material, frame}` pour pièce, assemblage ou composant |
 | `bodies(x)` | les corps (`IBody2`), quelle que soit la forme du retour de l'API |
 | `interference(asm, a, autres)` | `{hits: [{a, b, volume_mm3}], checked, marked_dirty}` ; `Done()` et la désélection toujours faits. SolidWorks marque l'assemblage modifié à la fermeture de la détection (géométrie inchangée) : ne pas l'enregistrer pour cette raison. Trois plantages de SolidWorks 2025 SP5 ont suivi des détections d'interférence (sur environ 11 essais, avec cette API ou `ToolsCheckInterference2`), cause non trouvée : enregistrer son travail avant, préférer `clearance()` pour un oui/non, l'appeler en dernier |
@@ -154,6 +172,8 @@ Boîte à outils pour agents ([cad_tools.py](cad_tools.py), préchargée aussi) 
 | `rename(doc, fonction_ou_nom, nouveau)` | renomme par l'objet de l'arbre, vérifie |
 | `dialogs()` / `quiet()` | vraies boîtes de dialogue seulement (`.modal`) ; les bulles de notification ne comptent plus / préférences silencieuses pendant une reconstruction |
 | `watch_places(asm, noms)` puis `save_watched(asm, noms, ref)` | `save_verified` pour un assemblage dont les contraintes ont plusieurs solutions (contraintes d'angle...) : positions des composants nommés lues dans toutes les configurations avant la modification, puis comparées avant et après l'enregistrement. Lève `PlaceMoved` si l'un a sauté (`NOT SAVED` : rien n'est écrit ; `SAVED, BUT` : remettre la sauvegarde) |
+| `save_state(doc)`, `allow_upgrade()` | converti ou vraiment modifié ? / autorise l'écriture au format actuel (voir « Fichiers d'une version plus ancienne ») |
+| `check_older_version(doc, 2025)`, `save_as_older(doc, chemin, 2025)` | enregistrer pour une version plus ancienne (voir « SolidWorks 2027 ») |
 | `report(...)` | une ligne JSON compacte |
 | `open_doc`, `opened`, `copy_to_scratch`, `backup_zip`, `save_verified`, `export_step`, `part_check`, `inventory`, `fillet_*`... | voir le guide de la boîte à outils et les docstrings |
 
@@ -221,7 +241,7 @@ Sans SolidWorks (COM simulé), en quelques secondes, avec le Python de `.venv` :
 .venv\Scripts\python -m unittest discover -s tests -p "test_*.py"
 ```
 
-`test_core` (classement des erreurs, sortie, filtre des fenêtres), `test_autocast` (table de typage, vérifiée contre la bibliothèque de types installée si elle est là), `test_guard` (lecture seule, dossiers interdits), `test_nodraw` (redessin coupé puis rétabli, même après une erreur), `test_helpers_mock` (recherche de composants, remise en place de `sweep`, `interference`), `test_server_offline` (enveloppe, tâches de fond, plafond de sortie, script par chemin, journal), `test_calllog` (journal : rotation, interrupteur, jamais d'exception, pas de chemin ; rapport sur un journal synthétique).
+`test_core` (classement des erreurs, sortie, filtre des fenêtres), `test_autocast` (table de typage, vérifiée contre la bibliothèque de types installée si elle est là), `test_guard` (lecture seule, dossiers interdits), `test_version` (fichiers d'une version plus ancienne), `test_nodraw` (redessin coupé puis rétabli, même après une erreur), `test_helpers_mock` (recherche de composants, remise en place de `sweep`, `interference`), `test_server_offline` (enveloppe, tâches de fond, plafond de sortie, script par chemin, journal), `test_calllog` (journal : rotation, interrupteur, jamais d'exception, pas de chemin ; rapport sur un journal synthétique).
 
 Avec SolidWorks et un document ouvert, sans rien modifier : `sw_run_script(path=r"...\sw2025\tests\stage2_readonly_check.py", wait_s=290)`, puis les appels décrits en tête de ce fichier.
 
@@ -241,6 +261,7 @@ Testé le 2026-11-29 sur SolidWorks 2025 SP5 Student Edition (révision 33.5.0) 
 
 Pas encore testé :
 
+- tout ce qui est propre à SolidWorks 2027 et aux fichiers d'une version plus ancienne (deux sections plus haut) : vérifié seulement avec COM simulé et contre la bibliothèque de types de 2027 ;
 - le chargement de l'extension `.mcpb` dans Claude Desktop ;
 - `whats_wrong` et `external_refs` sur un document qui a vraiment des erreurs ou des références externes ;
 - `compare_positions` quand un composant a bougé.

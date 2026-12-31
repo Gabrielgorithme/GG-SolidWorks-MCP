@@ -1,9 +1,9 @@
 ---
 name: "solidworks-2025-mcp"
-description: "Use for any work in SolidWorks 2025 on Gabriel's own PC through his GG-SolidWorks-MCP server: the PX2 crossbow or any other part or assembly, sketches, dimensions, mates, rebuild errors, clearances, masses, materials, moving CAD files, pictures of the model. Holds the connection check, his CAD rules, the safe edit recipe and the API traps. Not for SolidWorks 2017 at Ambiance Lumière: solidworks-2017-plan-fabrication draws a part there, solidworks-eclate-nomenclature-erp an exploded view."
+description: "Use for any work in SolidWorks 2025 or later (2027) on Gabriel's own PC through his GG-SolidWorks-MCP server: the PX2 crossbow or any other part or assembly, sketches, dimensions, mates, rebuild errors, clearances, masses, materials, moving CAD files, pictures of the model. Holds the connection check, his CAD rules, the safe edit recipe and the API traps. Not for SolidWorks 2017 at Ambiance Lumière: solidworks-2017-plan-fabrication draws a part there, solidworks-eclate-nomenclature-erp an exploded view."
 ---
 
-# SolidWorks 2025 through GG-SolidWorks-MCP
+# SolidWorks 2025 and later through GG-SolidWorks-MCP
 
 The server is `GG-SolidWorks-MCP\sw2025\server.py` on Gabriel's main PC (not on his second one). Its tool descriptions already give the result format and the main preloaded helpers. This file holds what they don't say.
 
@@ -57,12 +57,21 @@ print(save_verified(d))                      # save BEFORE any export or check o
 - Look at one `sw_screenshot` before calling it done.
 - A shape change that will take several tries, or one to prepare while he is using SolidWorks: load `solidworks-rehearse-replay`. The tries happen on copies on the second PC, and the main one gets one pass of the final script.
 
+### Files made in an older SolidWorks
+
+Two PCs may run different versions. A newer SolidWorks opens an older file, converts it in memory and marks it modified at once; saving it makes it unreadable for the older one, **for good**.
+- Saving such a file is refused (`error.kind` `old_format`), also by a direct `Save3`, and for an assembly or drawing that uses such parts. Don't look for a way around it: read the file, or work on a copy. Only when the user says the files may be upgraded: `save_verified(d, upgrade=True)`, or `with allow_upgrade():` around a direct call.
+- `dirty` on a file marked `converted` doesn't mean somebody edited it. `save_state(d)` says which it is; `real_edit: None` = can't be told.
+- `close_own()` and `close_doc(d)` close a file that is only converted. One that was rebuilt, or shown in a window, stays open with the reason (`why_left`): drop it with `discard=True` only if I know that I made no edit worth keeping.
+- For the older PC: `check_older_version(d, 2025)` (SolidWorks 2026 SP3 and later) lists what gets in the way, `save_as_older(d, new_path, 2025)` writes a copy to new files, the parts of an assembly included as `<name>_2025`. Not tried on a running SolidWorks 2027 yet: check the result there before relying on it.
+
 ## 4. Scripts: what bites
 
 **Calls and results**
 - On `ok: false`, read `error.hint` and `error.signature` before retrying. Don't resend a near-copy of the same script.
 - After about 50 s a call comes back `state: "running"`: make ONE `sw_job_result(job_id, wait_s=...)` call, don't poll. A result is given once. From the cloud, keep `wait_s` under about 80 s: the bridge to the PC gives up somewhere between 80 and 140 s, and `sw_job_result(0)` then lists what is still running.
 - The `state` dict survives between calls and jobs, not a server restart. Write anything important to a JSON file on his disk (`%TEMP%`). Python runs on his Windows PC, so `os`, `shutil` and `zipfile` act on his disk.
+- `set_dim` raises when SolidWorks refuses the value (driven, frozen, out of range); nothing has changed then.
 - `read_only_server` and `denied_path` errors are guards he set. Don't work around them with `os` or `shutil`.
 
 **Signatures**
@@ -78,7 +87,7 @@ print(save_verified(d))                      # save BEFORE any export or check o
 - One document per file name, whatever the folder: a copy of `X.SLDPRT` does not open while `X.SLDPRT` is loaded, also by an assembly (error 65536, same title). Close the first, or give the copy another name.
 - Close what I open: `with opened(path) as d:`. `close_own()` closes what scripts opened, never his documents.
 
-**Also preloaded, but missing from the tool description** (`print(<name>.__doc__)` shows the usage): `components(asm, top_only)`, `find_components(key)` (substring of name or path), `comp_doc(comp)`, `docs()`, `open_windows()`, `tree(doc)`, `cylinders(comp)`, `coaxial(a, b)`, `world_point` / `world_vector(comp, v)`, `find_faces`, `find_edges`, `snapshot_all` / `nothing_moved`, `whats_wrong(doc)`, `rebuild(doc)`, `external_refs(doc)`, `copy_to_scratch(paths)`, `backup_zip`, `dim_input_off()`, `rotate_about`, `with timed("label"):`. A helper I had to write twice belongs in `cad_tools.py`: tell him.
+**Also preloaded, but missing from the tool description** (`print(<name>.__doc__)` shows the usage): `components(asm, top_only)`, `find_components(key)` (substring of name or path), `comp_doc(comp)`, `docs()`, `open_windows()`, `tree(doc)`, `cylinders(comp)`, `coaxial(a, b)`, `world_point` / `world_vector(comp, v)`, `find_faces`, `find_edges`, `snapshot_all` / `nothing_moved`, `whats_wrong(doc)`, `rebuild(doc)`, `external_refs(doc)`, `copy_to_scratch(paths)`, `backup_zip`, `save_state(doc)`, `check_older_version`, `save_as_older`, `dim_input_off()`, `rotate_about`, `with timed("label"):`. A helper I had to write twice belongs in `cad_tools.py`: tell him.
 
 **Use the helper, the raw call is a dead end**
 
