@@ -36,7 +36,7 @@ class Ext:
         return self.says and self.Document.old
 
     def GetDependencies(self, *_a):
-        return self.used
+        raise AssertionError("faults in SolidWorks 2027")
 
     def CustomPropertyManager(self, _config):
         return types.SimpleNamespace(GetNames=lambda: tuple(self.props), Get4=lambda n, _c: (True, self.props[n], ""))
@@ -71,7 +71,8 @@ def make_mod():
     D.GetMaterialPropertyName2 = lambda self, _c, _d: ("Steel", "db")
     D.VersionHistory = lambda self: OLD + NOW if self.old else NOW
     D.SaveAs3 = lambda self, path, Version, Options: self.written.append(path) or 0
-    m.IAssemblyDoc.GetComponents = lambda self, _top: ()
+    m.IAssemblyDoc.GetComponents = lambda self, _top: tuple(
+        types.SimpleNamespace(GetPathName=lambda p=p: p) for p in self.Extension.used)
     m.ISldWorks.VersionHistory = lambda self, path: OLD if path in getattr(self, "old", ()) else NOW
     m.IModelDocExtension = Ext
     return m
@@ -149,11 +150,11 @@ class Saves(Base):
 
     def test_an_assembly_that_would_take_an_old_part_with_it(self):
         d = self.open(TOP)
-        d.Extension.used = ("master", MASTER)
+        d.Extension.used = (MASTER,)
         with self.assertRaises(ver.UpgradeRefused) as cm:
             d.Save3(1, 0, 0)
         self.assertIn(MASTER, str(cm.exception))
-        d.Extension.used = ("b", B)                         # the old part belongs to something else
+        d.Extension.used = (B,)                         # the old part belongs to something else
         d.Save3(1, 0, 0)
         self.assertEqual(d.saved, 1)
 

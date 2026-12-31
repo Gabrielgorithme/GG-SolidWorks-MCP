@@ -121,12 +121,17 @@ def crash_risk(code):
     a comment or a text does not count. Checked before anything runs; the toolbox's own calls are not concerned."""
     try:
         calls = [n for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                 and n.func.attr in CRASH_CALLS]
+                 and (n.func.attr in CRASH_CALLS or (n.func.attr == "GetDependencies" and len(n.args) + len(n.keywords) == 5))]
     except (SyntaxError, ValueError):
         return None                                      # compile() reports it, with its line
     if not calls:
         return None
     n = min(calls, key=lambda c: c.lineno)
+    if n.func.attr == "GetDependencies":                 # the one of IModelDocExtension; IModelDoc2's takes 2 arguments
+        return {"kind": "crash_risk", "type": "CrashRisk", "line": n.lineno, "code": code_line(code, n.lineno) or None, "signature": None,
+                "message": "IModelDocExtension.GetDependencies is refused in scripts: SolidWorks 2027 had an internal fault in it.",
+                "hint": "Nothing ran. Use swApp.GetDocumentDependencies2(path, True, True, False) -> (name, path, name, path, ...), "
+                        "read from the saved file."}
     return {"kind": "crash_risk", "type": "CrashRisk", "line": n.lineno, "code": code_line(code, n.lineno) or None, "signature": None,
             "message": f"IBody2.{n.func.attr} is refused in scripts: combining body copies has crashed SolidWorks.",
             "hint": "Nothing ran. Measure a gap by distance: clearance(asm, a, b) or clearances(asm, a). For the volume of an overlap "

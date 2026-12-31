@@ -127,6 +127,21 @@ def allow_upgrade():
         _state["allow"] = max(0, _state["allow"] - 1)
 
 
+def _used_by(d):
+    """Paths of the documents an open assembly or drawing uses now. IModelDocExtension.GetDependencies would be one call,
+    but in SolidWorks 2027 it answered "Bad variable type" and then faulted (see swmcp_core.crash_risk)."""
+    if d.GetType() == 2:
+        return {_norm(_cast(c, "IComponent2").GetPathName()) for c in _cast(d, "IAssemblyDoc").GetComponents(False) or ()}
+    used, v = set(), _cast(d, "IDrawingDoc").GetFirstView()
+    while v is not None:
+        v = _cast(v, "IView")
+        used.add(v.GetReferencedModelName() or "")
+        v = v.GetNextView()
+    for p in [p for p in used if p]:
+        used.update((_state["sw"].GetDocumentDependencies2(p, True, True, False) or ())[1::2])
+    return {_norm(p) for p in used}
+
+
 def _references(d):
     """Paths of the open documents this one uses that a save could upgrade with it."""
     own, old = _norm(d.GetPathName()), []
@@ -140,7 +155,7 @@ def _references(d):
     if not old:
         return []
     try:
-        used = {_norm(p) for p in _ext(d).GetDependencies(True, False, False, False, False) or ()}
+        used = _used_by(d)
     except Exception:  # noqa: BLE001 - not readable: count them all
         return old
     return [p for p in old if _norm(p) in used]

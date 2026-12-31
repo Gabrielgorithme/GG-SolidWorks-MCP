@@ -77,6 +77,9 @@ class ExitAndClosed(base.Offline):
             self.assertTrue(is_err)
             self.assertEqual((env["error"]["kind"], env["error"]["line"], env["stdout"]), ("crash_risk", 3, ""))
             self.assertIn("clearance(", env["error"]["hint"])
+        env, _ = self.call("sw_run_script", code="def f(x):\n    return x.GetDependencies(True, True, True, True, True)", wait_s=5)
+        self.assertEqual((env["error"]["kind"], env["error"]["line"]), ("crash_risk", 2))
+        self.assertIn("GetDocumentDependencies2", env["error"]["hint"])
         env, is_err = self.call("sw_run_script", code="# never b.Operations2(..)\nprint('Operations2(')", wait_s=5)
         self.assertFalse(is_err)
 

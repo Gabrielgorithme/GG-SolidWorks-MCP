@@ -1466,17 +1466,21 @@ def save_as_older(doc, path, version=2025):
     adv.SetPrefixSuffixToAll("", f"_{int(version)}")
     ids, names, dirs = (list(v or ()) for v in adv.GetItemsNameAndPath())
     top = next((i for i, n in enumerate(was or ()) if os.path.splitext(n)[0].lower() == title.lower()), 0)
+    # GetItemsNameAndPath may give a translated placeholder for the folder: the real files come from the document
+    # (not IModelDocExtension.GetDependencies: see swmcp_core.crash_risk)
+    deps = list(H.swApp.GetDocumentDependencies2(d.GetPathName(), True, True, False) or ())
+    real = {os.path.basename(f).lower(): f for f in deps[1::2]}
     refs, targets = [], [path]
     for i, n in enumerate(names):
         if i == top:
             names[i], dirs[i] = os.path.basename(path), folder
-        elif "^" in n:                      # a virtual component: no file of its own
-            names[i] = dirs[i] = None
+        elif "^" in n:                      # a virtual component: no file of its own, left out below
+            names[i] = None
         else:
             n = n if os.path.splitext(n)[1].lower() in _DOC_TYPES else n + os.path.splitext(was[i])[1]
             names[i], dirs[i] = n, folder
             targets.append(os.path.join(folder, n))
-            refs.append({"from": os.path.join(was_in[i] or "", was[i]), "to": targets[-1]})
+            refs.append({"from": real.get(was[i].lower()) or os.path.join(was_in[i] or "", was[i]), "to": targets[-1]})
     for p in targets:
         sw_guard.check_model_write(p, "save_as_older")
     low = [p.lower() for p in targets]
@@ -1487,7 +1491,9 @@ def save_as_older(doc, path, version=2025):
     if there:
         raise FileExistsError(f"save_as_older writes new files only; already there: {there}")
     if ids:
-        st = adv.ModifyItemsNameAndPath(ids, names, dirs)
+        ids, names, dirs = zip(*(row for row in zip(ids, names, dirs) if row[1]))  # None would arrive as the text "None"
+        st = adv.ModifyItemsNameAndPath(_array(pythoncom.VT_I4, ids), _array(pythoncom.VT_BSTR, names),
+                                        _array(pythoncom.VT_BSTR, dirs))
         if st:
             raise RuntimeError(f"SolidWorks refused the new names: {H.enum_name('swSaveItemsPathError_e', st)}; nothing was written")
     ok, err, warn = x.SaveAs3(path, 0, 1 | 2, None, adv, 0, 0)[:3]  # silent | copy
@@ -1650,8 +1656,14 @@ def dim(doc=None, name=None):
     return _dim_read(_dim_obj(d, name), name)
 
 
+def _array(kind, values):
+    """A typed array. Some members take a plain list without an error and then answer None or fail (seen on 2027)."""
+    return VARIANT(pythoncom.VT_ARRAY | kind, list(values))
+
+
 def _set_value(dm, name, value, which, names=None):
     """SetSystemValue3, raising with SolidWorks' reason when it refuses the value (names: the configurations of which=3)."""
+    names = None if names is None else _array(pythoncom.VT_BSTR, names)
     st = dm.SetSystemValue3(float(value), which, names)
     if st:
         raise RuntimeError(f"SolidWorks refused the value for {name}: "
@@ -1662,7 +1674,7 @@ def _values_by_config(d, dm, name):
     """{configuration: value} of a dimension, in SI units."""
     out = {}
     for c in d.GetConfigurationNames() or ():
-        v = dm.GetSystemValue3(3, [c])  # swSetValue_InSpecificConfigurations
+        v = dm.GetSystemValue3(3, _array(pythoncom.VT_BSTR, [c]))  # swSetValue_InSpecificConfigurations
         v = v[0] if isinstance(v, (tuple, list)) and v else v
         if not isinstance(v, (int, float)):
             raise RuntimeError(f"{name}: its value in configuration {c} could not be read, so it could not be put back "

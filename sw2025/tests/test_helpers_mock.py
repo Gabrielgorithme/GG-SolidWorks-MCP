@@ -8,6 +8,8 @@ import types
 import unittest
 from unittest import mock
 
+from win32com.client import VARIANT
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     import cad_tools as ct  # noqa: E402
@@ -164,7 +166,11 @@ class Helpers(unittest.TestCase):
             def GetItemsNameAndPath(self):
                 return tuple(self.ids), tuple(self.names), tuple(self.dirs)
 
-            def ModifyItemsNameAndPath(self, ids, names, dirs):
+            def ModifyItemsNameAndPath(self, *arrays):
+                if not all(isinstance(a, VARIANT) for a in arrays):
+                    return 1                                   # what SolidWorks answers to plain lists
+                _ids, names, dirs = (a.value for a in arrays)
+                assert None not in names                       # it would arrive as the text "None"
                 self.new = [(n, d) for n, d in zip(names, dirs)]
                 return 0
         adv = Adv()
@@ -180,7 +186,11 @@ class Helpers(unittest.TestCase):
                     disk[p] = ("17000[1]", f"{a.SaveAsPreviousVersion}[1]")
             return True, 0, 0
         self.doc.GetPathName = lambda: "C:\\j\\Asm.SLDASM"
-        self.doc.Extension = types.SimpleNamespace(GetAdvancedSaveAsOptions=lambda o: adv, SaveAs3=save)
+        self.doc.Extension = types.SimpleNamespace(
+            GetAdvancedSaveAsOptions=lambda o: adv, SaveAs3=save)
+        H.swApp.GetDocumentDependencies2 = lambda *a: [s for n, f in refs if f for s in (n.split(".")[0], os.path.join(f, n))]
+        # the folders come back as a placeholder, not as a path
+        adv.dirs = ["<Internal to the assembly>"] * 3
         return adv
 
     def test_save_as_older_writes_new_files_only(self):
@@ -190,7 +200,7 @@ class Helpers(unittest.TestCase):
             r = ct.save_as_older(self.doc, out)
             self.assertEqual((r["ok"], r["saved_version"], adv.SaveAsPreviousVersion, adv.SaveAllAsCopy), (True, 2025, 18000, True))
             self.assertEqual(r["references"], [{"from": "C:\\lib\\Pin.SLDPRT", "to": os.path.join(tmp, "Pin_2025.SLDPRT"), "written": True}])
-            self.assertEqual(adv.new[2], (None, None))
+            self.assertEqual(len(adv.new), 2)                  # the part inside the assembly file is not named
             os.remove(out)                                     # the part of the first copy is still there
             adv = self.older(tmp)
             with self.assertRaisesRegex(FileExistsError, "Pin_2025"):
@@ -328,12 +338,12 @@ class Helpers(unittest.TestCase):
                 return vals["Short"]
 
             def GetSystemValue3(self, which, names):
-                return (vals.get(names[0]),) if which == 3 else None
+                return (vals.get(names.value[0]),) if which == 3 and isinstance(names, VARIANT) else None
 
             def SetSystemValue3(self, v, which, names):
                 if which in refuse:
                     return 3
-                for c in {1: ["Short"], 2: list(vals), 3: names}[which]:
+                for c in {1: ["Short"], 2: list(vals), 3: getattr(names, "value", None)}[which]:
                     vals[c] = v
                 return 0
         self.doc.Parameter = lambda n: Dim()
