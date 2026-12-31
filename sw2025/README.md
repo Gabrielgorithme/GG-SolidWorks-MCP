@@ -84,6 +84,7 @@ Pour des agents, régler le client et le serveur ensemble, par exemple `MCP_TOOL
 | `SWMCP_HIDDEN_OPEN` | 1 | `0` : les scripts ouvrent les fichiers dans une fenêtre, comme avant (`sw_hidden.py`) |
 | `SWMCP_FAULT_STOP` | 1 | `0` : un défaut interne de SolidWorks redevient une erreur ordinaire (`sw_fault.py`) |
 | `SWMCP_SCRATCH_DIR` | `%TEMP%\swmcp_scratch` | dossier par défaut de `copy_to_scratch` |
+| `SWMCP_SW_MAJOR` | vide | `2025` ou `2027` : le seul SolidWorks que ce serveur utilise. Vide : celui qui est ouvert ; si deux versions sont ouvertes, le serveur refuse |
 | `SWMCP_READONLY` | 0 | `1` (ou l'option `--readonly`) : serveur en lecture seule, voir plus bas |
 | `SWMCP_DENY_PATHS` | vide | dossiers (séparés par `;`) où rien ne doit être écrit |
 | `SWMCP_CALL_LOG` | 1 | `0` coupe le journal des appels |

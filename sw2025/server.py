@@ -195,6 +195,58 @@ def _g(obj, name):
 
 
 # ---------------------------------------------------------------- connexion
+def _wanted_major():
+    """SWMCP_SW_MAJOR (2025 or 33, 2027 or 35): the only SolidWorks this server may use. None = whichever is open."""
+    v = os.environ.get("SWMCP_SW_MAJOR", "").strip()
+    if not v:
+        return None
+    if not v.isdigit():
+        raise RuntimeError(f"SWMCP_SW_MAJOR={v!r} is not a SolidWorks version (write 2025 or 2027).")
+    return int(v) - 1992 if int(v) > 2000 else int(v)
+
+
+def _running_sw():
+    """Every SolidWorks that is open, as (object, revision, process id), each process once.
+    With several versions installed the plain "SldWorks.Application" belongs to only one of them
+    (2025 + 2027: to 2027), so the numbered names are tried as well."""
+    found, seen, err = [], set(), None
+    for progid in [f"SldWorks.Application.{n}" for n in range(MIN_MAJOR, MIN_MAJOR + 10)] + ["SldWorks.Application"]:
+        try:
+            raw = win32com.client.GetActiveObject(progid)
+            rev = str(_g(raw, "RevisionNumber"))
+        except Exception as e:  # noqa: BLE001  not installed, or not open
+            err = e
+            continue
+        try:
+            key = int(_g(raw, "GetProcessID"))
+        except Exception:  # noqa: BLE001
+            key = rev
+        if key not in seen:
+            seen.add(key)
+            found.append((raw, rev, key))
+    if not found:
+        raise RuntimeError(
+            "SolidWorks introuvable dans la table des objets COM actifs (" + repr(err) + "). "
+            "SolidWorks est-il ouvert ? S'il tourne en administrateur et pas Claude Desktop "
+            "(ou l'inverse), Windows les isole l'un de l'autre."
+        )
+    return found
+
+
+def _pick_running(found):
+    """(object, revision) of the one to use. Two versions open and none chosen: refuse, because a file
+    saved in the newer one can no longer be opened in the older one."""
+    want, names = _wanted_major(), ", ".join(rev for _, rev, _ in found)
+    if want is not None:
+        found = [f for f in found if int(f[1].split(".")[0]) == want]
+        if not found:
+            raise RuntimeError(f"SWMCP_SW_MAJOR={want}, but the SolidWorks that is open is {names}. Open the right one.")
+    if len({f[1].split(".")[0] for f in found}) > 1:
+        raise RuntimeError(f"Two versions of SolidWorks are open ({names}). Close one, or set SWMCP_SW_MAJOR "
+                           "(2025 or 2027) for this server.")
+    return found[0][0], found[0][1]
+
+
 def _get_sw():
     """Se connecte au SolidWorks déjà ouvert (n'en lance jamais un nouveau)."""
     sw = _state["swApp"]
@@ -204,15 +256,7 @@ def _get_sw():
             return sw
         except Exception:
             _state["swApp"] = None
-    try:
-        raw = win32com.client.GetActiveObject("SldWorks.Application")
-    except Exception as e:
-        raise RuntimeError(
-            "SolidWorks introuvable dans la table des objets COM actifs (" + repr(e) + "). "
-            "SolidWorks est-il ouvert ? S'il tourne en administrateur et pas Claude Desktop "
-            "(ou l'inverse), Windows les isole l'un de l'autre."
-        )
-    rev = _g(raw, "RevisionNumber")
+    raw, rev = _pick_running(_running_sw())
     major = int(str(rev).split(".")[0])
     _state["major"] = major
     _load_typelibs(major)
