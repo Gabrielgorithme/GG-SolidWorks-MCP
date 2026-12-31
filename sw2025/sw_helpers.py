@@ -21,6 +21,7 @@ import pythoncom
 from win32com.client import VARIANT
 
 import sw_guard  # lecture seule / chemins interdits (SWMCP_READONLY, SWMCP_DENY_PATHS)
+import sw_hidden  # documents ouverts sans fenêtre
 import sw_version  # documents d'une version plus ancienne : jamais convertis sur le disque sans accord
 
 __all__ = [
@@ -1597,8 +1598,8 @@ class _SkDimPlan:
 def _sk_activate(d):
     """Les cotes ne s'ajoutent que dans le document actif et visible."""
     act = swApp.ActiveDoc
-    if act is None or cast(act, "IModelDoc2").GetPathName().lower() != d.GetPathName().lower():
-        swApp.ActivateDoc3(d.GetTitle(), False, 0, 0)
+    if act is None or sw_hidden.key(cast(act, "IModelDoc2")) != sw_hidden.key(d):  # titre si jamais enregistré
+        swApp.ActivateDoc3(d.GetTitle(), False, C.swDontRebuildActiveDoc, 0)
 
 
 def _sk_near_misses(S, loose=2e-6):

@@ -257,6 +257,16 @@ class Helpers(Base):
         with self.assertRaises(RuntimeError):
             ct.reload(d)
 
+    def test_sketch_of_an_unsaved_document_is_activated_beside_another_unsaved_one(self):
+        d, other = (types.SimpleNamespace(GetPathName=lambda: "", GetTitle=lambda t=t: t) for t in ("Part2", "Part1"))
+        calls = []
+        app = types.SimpleNamespace(ActiveDoc=other, ActivateDoc3=lambda *a: calls.append(a))
+        with mock.patch.multiple(H, swApp=app, C=types.SimpleNamespace(swDontRebuildActiveDoc=1)):
+            H._sk_activate(d)
+            app.ActiveDoc = d
+            H._sk_activate(d)
+        self.assertEqual(calls, [("Part2", False, 1, 0)])
+
     def test_ping_and_state_mark_it(self):
         import server
         a, b = self.open(A), self.open(B)

@@ -3,8 +3,10 @@ dialog filtering, write guard. Needs pywin32 (imported by cad_tools); no SolidWo
 import math
 import os
 import sys
+import tempfile
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
@@ -287,6 +289,68 @@ class Helpers(unittest.TestCase):
                 ct.export_step(object(), "x.step")
         finally:
             del os.environ["SWMCP_READONLY"]
+
+    def test_curve_names_are_those_of_the_type_library(self):
+        self.assertEqual((ct._CURV[3008], ct._CURV[3009], ct._CURV.get(3007)), ("constparam", "trimmed", None))
+
+    def titles(self, *docs):
+        """Open documents (title, path); ActivateDoc3 finds a title only when it is given exactly."""
+        docs = [types.SimpleNamespace(GetTitle=lambda t=t: t, GetPathName=lambda p=p: p) for t, p in docs]
+        H = sys.modules["sw_helpers"]
+        H.docs, H.C.swDontRebuildActiveDoc = lambda: docs, 1
+        H.swApp.ActivateDoc3 = lambda n, *_a: (next((d for d in docs if d.GetTitle() == n), None), 0)
+
+    def test_activate_takes_no_other_document_with_the_same_beginning(self):
+        self.titles(("Arm cover.SLDPRT", "C:\\j\\Arm cover.SLDPRT"), ("Arm.SLDPRT", "C:\\j\\Arm.SLDPRT"),
+                    ("Frame - Sheet1", "C:\\j\\Frame.SLDDRW"))
+        self.assertEqual(ct.activate("arm").GetTitle(), "Arm.SLDPRT")
+        self.assertEqual(ct.activate("Frame.SLDDRW").GetTitle(), "Frame - Sheet1")
+        self.assertEqual(ct.activate("Frame").GetTitle(), "Frame - Sheet1")
+        with self.assertRaises(RuntimeError):
+            ct.activate("Arm cov")
+        self.titles(("Arm.SLDPRT", "C:\\j\\Arm.SLDPRT"), ("Arm - Sheet1", "C:\\j\\Arm.SLDDRW"))
+        with self.assertRaisesRegex(LookupError, "ambiguous"):
+            ct.activate("Arm")
+
+    def test_open_doc_says_when_it_is_open_in_another_configuration(self):
+        d = types.SimpleNamespace(GetTitle=lambda: "a", GetActiveConfiguration=lambda: types.SimpleNamespace(Name="Short"))
+        sys.modules["sw_helpers"].swApp.GetOpenDocumentByName = lambda p: d
+        self.assertIs(ct.open_doc("C:\\j\\a.sldprt"), d)
+        self.assertIs(ct.open_doc("C:\\j\\a.sldprt", config="Short"), d)
+        with self.assertRaisesRegex(RuntimeError, "'Short', not 'Long'"):
+            ct.open_doc("C:\\j\\a.sldprt", config="Long")
+
+    def test_backup_that_fails_leaves_no_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, z = os.path.join(tmp, "src"), os.path.join(tmp, "b.zip")
+            os.mkdir(src)
+            with open(os.path.join(src, "a.sldprt"), "w") as fh:
+                fh.write("x")
+            with mock.patch.object(ct.zipfile.ZipFile, "write", side_effect=PermissionError("locked")):
+                with self.assertRaises(PermissionError):
+                    ct.backup_zip(src, z)
+            self.assertEqual(os.listdir(tmp), ["src"])
+            self.assertEqual(ct.backup_zip(src, z)["files"], 1)
+
+    def test_save_that_wrote_nothing_is_not_ok(self):
+        self.doc.GetPathName, self.doc.Save3 = lambda: "", lambda *a: (True, 0, 0)
+        sys.modules["sw_helpers"].C.swSaveAsOptions_Silent = 1
+        self.assertTrue(ct.save_verified(self.doc)["ok"])
+        self.doc.dirty = True
+        self.assertFalse(ct.save_verified(self.doc)["ok"])
+
+    def test_neighbours_of_a_component_without_box(self):
+        with self.assertRaisesRegex(RuntimeError, "resolve it first"):
+            ct._neighbours(Comp("X-1", box=None))
+
+    def test_export_step_gives_the_preference_back(self):
+        H, prefs = sys.modules["sw_helpers"], {5: 203}
+        H.C.swStepAP, H.C.swSaveAsCurrentVersion, H.C.swSaveAsOptions_Silent, H.C.swSaveAsOptions_Copy = 5, 0, 1, 2
+        H.swApp.GetUserPreferenceIntegerValue, H.swApp.SetUserPreferenceIntegerValue = prefs.get, prefs.__setitem__
+        seen = []
+        self.doc.Extension = types.SimpleNamespace(SaveAs3=lambda *a: seen.append(prefs[5]) or (False, 1, 0))
+        ct.export_step(self.doc, "C:\\nowhere\\x.step")
+        self.assertEqual((seen, prefs), ([214], {5: 203}))
 
     def test_report_is_compact_json(self):
         printed = []

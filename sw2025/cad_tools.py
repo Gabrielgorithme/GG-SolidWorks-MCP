@@ -84,7 +84,7 @@ CHAMFER_TYPES = {"Chamfer"}
 _SURF = {4001: "plane", 4002: "cylinder", 4003: "cone", 4004: "sphere", 4005: "torus",
          4006: "bspline", 4007: "blend", 4008: "offset", 4009: "extrusion", 4010: "revolve"}
 _CURV = {3001: "line", 3002: "circle", 3003: "ellipse", 3004: "intersection", 3005: "bcurve",
-         3006: "spline", 3007: "constparam", 3008: "trimmed"}
+         3006: "spline", 3008: "constparam", 3009: "trimmed"}
 
 
 def _H():
@@ -151,8 +151,10 @@ _DOC_TYPES = {".sldprt": 1, ".sldasm": 2, ".slddrw": 3}
 @_logged
 def open_doc(path, readonly=False, silent=True, config=""):
     """Open a part / assembly / drawing by path (or return it if already open).
-    Returns IModelDoc2. Raises with the decoded swFileLoadError_e on failure.
-    readonly=True opens read-only (safe for scans of live project files)."""
+    Returns IModelDoc2. Raises with the decoded swFileLoadError_e on failure, and when
+    the document is already open in another configuration than `config`.
+    readonly=True opens read-only (safe for scans of live project files; no effect on a
+    document that is already open)."""
     H = _H()
     if sw_guard.readonly():
         readonly = True  # read-only server: never open a CAD file for writing
@@ -161,7 +163,12 @@ def open_doc(path, readonly=False, silent=True, config=""):
         raise ValueError(f"unknown document type: {path}")
     d = H.swApp.GetOpenDocumentByName(path)
     if d is not None:
-        return _cast(d, "IModelDoc2")
+        d = _cast(d, "IModelDoc2")
+        now = d.GetActiveConfiguration().Name if config else ""
+        if now.lower() != config.lower():
+            raise RuntimeError(f"{d.GetTitle()} is already open in configuration '{now}', not '{config}': "
+                               f"d.ShowConfiguration2('{config}') switches it")
+        return d
     opts = (H.C.swOpenDocOptions_Silent if silent else 0) | \
            (H.C.swOpenDocOptions_ReadOnly if readonly else 0)
     with quiet(check_dialogs=False):  # opening a part with errors can show What's Wrong
@@ -217,10 +224,23 @@ def opened(path, readonly=False, keep=False):
             H.swApp.CloseDoc(d.GetTitle())
 
 
+def _same_title(title, path, name):
+    """`name` means this document: its file name or its title, with or without the extension; a drawing's title also
+    carries the sheet ("Arm - Sheet1"). Never a mere beginning: "Arm" is not "Arm cover"."""
+    def cut(s):
+        root, ext = os.path.splitext(s)
+        return root if ext in _DOC_TYPES else s
+    t, f, n = title.lower(), os.path.basename(path or "").lower(), name.lower()
+    if n in (t, f) or (n == cut(n) and n in (cut(t), cut(f))) or (t == cut(t) and t == cut(n) and not f):
+        return True
+    return not f and t.startswith(cut(n) + " - ")
+
+
 @_logged
 def activate(doc_or_title):
     """Make a document the active one. Takes an IModelDoc2, a title ("Top.SLDASM" or "Top")
-    or a path. Returns the activated IModelDoc2 (ActivateDoc3 itself returns a tuple)."""
+    or a path. Returns the activated IModelDoc2 (ActivateDoc3 itself returns a tuple).
+    Raises when no open document, or more than one, has that name."""
     H = _H()
     if isinstance(doc_or_title, str):
         name = doc_or_title
@@ -235,12 +255,12 @@ def activate(doc_or_title):
     d = r[0] if isinstance(r, tuple) else r
     if d is None:
         # titles may or may not carry the extension depending on Windows settings
-        for dd in H.docs():
-            t = dd.GetTitle()
-            if t.lower().startswith(os.path.splitext(name)[0].lower()):
-                r = H.swApp.ActivateDoc3(t, False, H.C.swDontRebuildActiveDoc, 0)
-                d = r[0] if isinstance(r, tuple) else r
-                break
+        titles = [dd.GetTitle() for dd in H.docs() if _same_title(dd.GetTitle(), dd.GetPathName(), name)]
+        if len(titles) > 1:
+            raise LookupError(f"'{name}' is ambiguous: {titles}; give the full title or the path")
+        if titles:
+            r = H.swApp.ActivateDoc3(titles[0], False, H.C.swDontRebuildActiveDoc, 0)
+            d = r[0] if isinstance(r, tuple) else r
     if d is None:
         raise RuntimeError(f"could not activate {name}")
     return _cast(d, "IModelDoc2")
@@ -464,16 +484,21 @@ def backup_zip(src_dir, zip_path, exts=(".sldprt", ".sldasm", ".slddrw", ".sldma
     sw_guard.check_write(zip_path, "backup_zip")
     if os.path.exists(zip_path):
         raise FileExistsError(zip_path)
-    n = 0
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        for root, dirs, files in os.walk(src_dir):
-            dirs[:] = [x for x in dirs if x not in skip_dirs]
-            for f in files:
-                if f.startswith("~$") or os.path.splitext(f)[1].lower() not in exts:
-                    continue
-                full = os.path.join(root, f)
-                z.write(full, os.path.relpath(full, src_dir))
-                n += 1
+    n, part = 0, zip_path + ".part"  # a copy that stops half-way must not look like a backup
+    try:
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, dirs, files in os.walk(src_dir):
+                dirs[:] = [x for x in dirs if x not in skip_dirs]
+                for f in files:
+                    if f.startswith("~$") or os.path.splitext(f)[1].lower() not in exts:
+                        continue
+                    full = os.path.join(root, f)
+                    z.write(full, os.path.relpath(full, src_dir))
+                    n += 1
+        os.rename(part, zip_path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
     return {"zip": zip_path, "files": n, "mb": round(os.path.getsize(zip_path) / 1e6, 1)}
 
 
@@ -493,8 +518,9 @@ def save_verified(doc, upgrade=False):
     with allow_upgrade():       # checked just above, or asked for
         ok, err, warn = d.Save3(H.C.swSaveAsOptions_Silent, 0, 0)
     m1 = os.path.getmtime(path) if path and os.path.exists(path) else None
-    return {"ok": bool(ok) and not err, "errors": err, "warnings": warn,
-            "mtime_changed": m0 != m1, "dirty": bool(d.GetSaveFlag())}
+    dirty = bool(d.GetSaveFlag())
+    return {"ok": bool(ok) and not err and not (dirty and m0 == m1), "errors": err, "warnings": warn,
+            "mtime_changed": m0 != m1, "dirty": dirty}
 
 
 class PlaceMoved(RuntimeError):
@@ -1367,10 +1393,14 @@ def export_step(doc, path, ap214=True):
     sw_guard.check_model_write(path, "export_step")
     H = _H()
     d = _cast(doc, "IModelDoc2")
-    H.swApp.SetUserPreferenceIntegerValue(H.C.swStepAP, 214 if ap214 else 203)
     ext = _cast(d.Extension, "IModelDocExtension")
-    r = ext.SaveAs3(path, H.C.swSaveAsCurrentVersion,
-                    H.C.swSaveAsOptions_Silent | H.C.swSaveAsOptions_Copy, None, None, 0, 0)
+    was = H.swApp.GetUserPreferenceIntegerValue(H.C.swStepAP)  # the user's own export setting
+    H.swApp.SetUserPreferenceIntegerValue(H.C.swStepAP, 214 if ap214 else 203)
+    try:
+        r = ext.SaveAs3(path, H.C.swSaveAsCurrentVersion,
+                        H.C.swSaveAsOptions_Silent | H.C.swSaveAsOptions_Copy, None, None, 0, 0)
+    finally:
+        H.swApp.SetUserPreferenceIntegerValue(H.C.swStepAP, was)
     ok, err, warn = r if isinstance(r, tuple) else (r, 0, 0)
     return {"ok": bool(ok) and os.path.exists(path), "errors": err, "warnings": warn,
             "path": path, "kb": round(os.path.getsize(path) / 1024, 1) if os.path.exists(path) else None}
@@ -1679,6 +1709,8 @@ def _box_overlap(b1, b2, pad):
 def _neighbours(a, asm=None, pad_mm=1.0, exclude=()):
     """Resolved part components whose world box overlaps a's box (pad in mm)."""
     ba = a.GetBox(False, False)
+    if ba is None:
+        raise RuntimeError(f"{a.Name2} has no box (suppressed, lightweight or empty): resolve it first (c.SetSuppression2(2))")
     out = []
     for c in comps(asm):
         if c.Name2 == a.Name2 or c.Name2 in exclude:
