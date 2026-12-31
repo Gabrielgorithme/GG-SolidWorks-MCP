@@ -207,6 +207,38 @@ class Saves(Base):
         with self.assertRaises(ver.UpgradeRefused):
             self.open(p).Save3(1, 0, 0)
 
+    def test_menu_commands_that_save(self):
+        ran = []
+        for c in (self.mod.ISldWorks, self.mod.IModelDocExtension):
+            c.RunCommand = lambda self, CommandID, NewTitle: ran.append(CommandID) or True
+        self.mod.ISldWorks.RunBatchSaveProcess = lambda self: ran.append("batch") or True
+        sw_guard.uninstall(self.mod)
+        sw_guard.install(self.mod)
+        self.addCleanup(lambda: [delattr(c, "RunCommand") for c in (Ext,)])
+        b = self.open(B)
+        b.dirty = True
+        run = lambda n: self.sw.RunCommand(n, "")  # noqa: E731
+        everything = (lambda: run(2), lambda: run(620), lambda: run(19), lambda: self.sw.RunCommand(CommandID=19, NewTitle=""),
+                      lambda: b.Extension.RunCommand(2, ""), lambda: self.sw.RunBatchSaveProcess())
+        for f in everything:                                # a current document: nothing to refuse
+            f()
+        self.assertEqual(len(ran), 6)
+        for env in ({"SWMCP_READONLY": "1"}, {"SWMCP_DENY_PATHS": os.path.dirname(B)}):
+            with mock.patch.dict(os.environ, env):
+                for f in everything:
+                    with self.assertRaises(PermissionError):
+                        f()
+                run(589)                                    # another command than a save
+        a = self.open(A)                                    # without a window: in front for the scripts, not for SolidWorks
+        for f in (*everything[:4], lambda: a.Extension.RunCommand(2, ""), everything[5]):
+            with self.assertRaises(ver.UpgradeRefused):
+                f()
+        with ver.allow_upgrade():
+            run(2)
+        self.assertEqual(len(ran), 6 + 2 + 1)
+        a.IsOpenedReadOnly = lambda: True
+        run(19)
+
     def test_the_member_that_writes_the_converted_file(self):
         self.mod.ISldWorks.CheckpointConvertedDocument = lambda self, DocName: "written"
         sw_guard.uninstall(self.mod)

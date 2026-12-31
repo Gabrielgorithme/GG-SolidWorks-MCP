@@ -45,6 +45,10 @@ def _cast(o, name):
     return _state["cast"](o, name) if _state["cast"] else o
 
 
+def application():
+    return _state["sw"]
+
+
 def as_document(o):
     """o as IModelDoc2, or None when no application is bound."""
     return _state["cast"](o, "IModelDoc2") if _state["cast"] else None
@@ -150,11 +154,9 @@ def _answer(ask, doubt):
         return doubt
 
 
-def old_open():
-    """Paths of the open documents made in an older version that a save could write. Not one opened read-only (Toolbox, a
-    supplier's part): SolidWorks does not write it. One that does not say whether it is modified or read-only counts."""
-    if _state["old"] is not None:
-        return _state["old"]
+def modified_open(only=lambda d: True):
+    """Paths of the open documents that a save could write. Not one opened read-only (Toolbox, a supplier's part):
+    SolidWorks does not write it. One that does not say whether it is modified or read-only counts."""
     out = []
     for x in _answer(lambda: _state["sw"].GetDocuments(), None) or ():
         try:
@@ -162,9 +164,14 @@ def old_open():
             path = x.GetPathName()
         except Exception:  # noqa: BLE001 - closing: the others still count
             continue
-        if _answer(lambda: x.GetSaveFlag(), True) and not _answer(lambda: x.IsOpenedReadOnly(), False) and converted(x):
+        if _answer(lambda: x.GetSaveFlag(), True) and not _answer(lambda: x.IsOpenedReadOnly(), False) and only(x):
             out.append(path)
     return out
+
+
+def old_open():
+    """Those of modified_open that were made in an older version."""
+    return modified_open(converted) if _state["old"] is None else _state["old"]
 
 
 @contextmanager
@@ -210,9 +217,17 @@ def would_upgrade(d, target=None, options=0):
 
 def check_save(d, what, target=None, options=0):
     """Raise UpgradeRefused when this save would upgrade an older file, unless allow_upgrade() is on."""
-    if _state["allow"] or d is None:
-        return
-    files = would_upgrade(d, target, options)
+    if not _state["allow"] and d is not None:
+        _refuse(what, would_upgrade(d, target, options))
+
+
+def check_save_all(what):
+    """The same for a call that saves every modified document."""
+    if not _state["allow"]:
+        _refuse(what, old_open())
+
+
+def _refuse(what, files):
     if files:
         more = f" and {len(files) - 5} more" if len(files) > 5 else ""
         raise UpgradeRefused(

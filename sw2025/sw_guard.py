@@ -33,6 +33,7 @@ import os
 import sys
 
 import sw_fault
+import sw_hidden
 import sw_version
 
 
@@ -118,6 +119,7 @@ def check_model_write(path, what):
 #   "pack"  what the Pack and Go object says  "data"  the path inside a publishing data object
 #   "none"  not known before the call         "?arg1"  a file only when that argument is given (else a mere edit, a print)
 #   "img:arg0"  a picture: allowed on a read-only server, never under a denied path
+#   "command"  a menu command, looked at only when it is one of SAVE_COMMANDS          "all"  every modified document
 API_WRITES = {
     ("IModelDoc2", "Save"): "self", ("IModelDoc2", "Save2"): "self", ("IModelDoc2", "Save3"): "self",
     ("IModelDoc2", "SaveSilent"): "self",
@@ -151,7 +153,9 @@ API_WRITES = {
     ("ISldWorks", "CopyDocument"): "arg1,arg3", ("ISldWorks", "ICopyDocument"): "arg1,arg4",
     ("ISldWorks", "MoveDocument"): "arg0,arg1,arg2,arg3", ("ISldWorks", "IMoveDocument"): "arg0,arg1,arg3,arg4",
     ("ISldWorks", "ReplaceReferencedDocument"): "arg0", ("ISldWorks", "CheckpointConvertedDocument"): "arg0",
-    ("ISldWorks", "CreatePrunedModelArchive"): "arg1", ("ISldWorks", "RunBatchSaveProcess"): "none",
+    ("ISldWorks", "CreatePrunedModelArchive"): "arg1", ("ISldWorks", "RunBatchSaveProcess"): "all",
+    ("ISldWorks", "RunCommand"): "command", ("IModelDocExtension", "RunCommand"): "command",
+    ("IJournalManager", "RunCommand"): "command",
     ("ISldWorks", "SaveSettings"): "arg0", ("ISldWorks", "ExportHoleWizardItem"): "arg1",
     ("ISldWorks", "ExportToolboxItem"): "arg1",
     ("IRayTraceRenderer", "RenderToFile"): "img:arg0",
@@ -170,6 +174,9 @@ API_WRITES = {
 # members that can write an older document in this version's format (sw_version.check_save)
 UPGRADES = {"Save", "Save2", "Save3", "SaveSilent", "SaveTo3DExperience", "SaveAndFreeze",
             "SaveAs", "SaveAs2", "SaveAs3", "SaveAs4", "SaveAsSilent", "CheckpointConvertedDocument"}
+
+# swCommands_e: Save, SaveAll, SaveAs, Save_Comp, SaveWithOptions, SaveLocally
+SAVE_COMMANDS, SAVE_ALL = {2, 19, 620, 2118, 3456, 3457}, 19
 
 _installed = {}
 
@@ -215,10 +222,28 @@ def _pack_targets(pack):
     return out
 
 
+def _saves_all(how, call):
+    return how == "all" or (how == "command" and call.get(0) == SAVE_ALL)
+
+
+def _commanded(self):
+    """The documents a menu command can act on: the one of this extension, the one the scripts work on, and the one in
+    front in SolidWorks (a document without a window never is)."""
+    sw = self if hasattr(self, "GetDocuments") else sw_version.application()
+    docs = [_doc_of(self) if sw is not self else None]
+    if sw is not None:
+        docs += [sw.ActiveDoc, sw_hidden._real_active(sw)]
+    return [d for d in docs if d is not None]
+
+
 def _targets(self, how, call):
     """Paths one part of an API_WRITES entry names."""
     if how == "none":
         return []
+    if _saves_all(how, call):
+        return sw_version.modified_open()
+    if how == "command":
+        return _paths([_path_of(d) or "" for d in _commanded(self)])
     if how == "self":
         return _paths(_path_of(_doc_of(self)))
     if how == "pack":
@@ -238,8 +263,15 @@ def _check_call(self, hows, name, call):
             (check_write if image else check_model_write)(p, name)
 
 
-def _check_upgrade(self, name, call):
+def _check_upgrade(self, how, name, call):
     cname, member = name.split(".")
+    if _saves_all(how, call):
+        sw_version.check_save_all(name)
+        return
+    if how == "command":
+        for d in _commanded(self):
+            sw_version.check_save(sw_version.as_document(d) or d, name)
+        return
     if member not in UPGRADES or cname not in ("IModelDoc", "IModelDoc2", "IModelDocExtension", "ISldWorks"):
         return
     if member == "CheckpointConvertedDocument":     # writes the converted file, even a read-only one
@@ -271,12 +303,14 @@ def install(mod):
 
         @functools.wraps(orig)
         def guarded(self, *a, __orig=orig, __how=how, __name=f"{cname}.{member}", **k):
+            call = _call(__orig, a, k)
+            if __how == "command" and call.get(0) not in SAVE_COMMANDS:
+                return __orig(self, *a, **k)
             if not __how.startswith("img:"):
                 sw_fault.refuse_if_faulted(__name)
-            call = _call(__orig, a, k)
             if readonly() or deny_paths():
                 _check_call(self, __how, __name, call)
-            _check_upgrade(self, __name, call)
+            _check_upgrade(self, __how, __name, call)
             return __orig(self, *a, **k)
         setattr(cls, member, guarded)
         _installed[key] = orig
