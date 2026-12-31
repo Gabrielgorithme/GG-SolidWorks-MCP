@@ -21,6 +21,7 @@ import pythoncom
 from win32com.client import VARIANT
 
 import sw_guard  # lecture seule / chemins interdits (SWMCP_READONLY, SWMCP_DENY_PATHS)
+import sw_version  # documents d'une version plus ancienne : jamais convertis sur le disque sans accord
 
 __all__ = [
     "docs", "components", "find_component", "find_components", "comp_doc",
@@ -44,6 +45,7 @@ enum_name = None
 def bind(sw_app, cast_fn, constants, enum_name_fn):
     global swApp, cast, C, enum_name
     swApp, cast, C, enum_name = sw_app, cast_fn, constants, enum_name_fn
+    sw_version.bind(sw_app, cast_fn)
 
 
 def _doc(doc=None):
@@ -281,10 +283,13 @@ def compare_positions(before, after, tol=1e-7):
 
 
 # ---------------------------------------------------------------- enregistrement
-def save_dirty(dry_run=False):
+def save_dirty(dry_run=False, upgrade=False):
     """Enregistre tous les documents ouverts modifiés et déjà nommés (pièces d'abord,
     puis assemblages, puis mises en plan). À n'utiliser qu'avec l'accord de l'utilisateur.
-    dry_run=True liste seulement. Renvoie [{document, ok, erreurs, avertissements}]."""
+    dry_run=True liste seulement. Renvoie [{document, ok, erreurs, avertissements}].
+    Un fichier d'une version plus ancienne de SolidWorks est « modifié » dès son ouverture : il n'est
+    PAS enregistré (ok False, `refus` dit pourquoi), sinon l'ancienne version ne pourrait plus l'ouvrir.
+    upgrade=True les enregistre tous au format actuel, seulement si l'utilisateur le demande."""
     if not dry_run:
         sw_guard.refuse_if_readonly("save_dirty")
     order = {C.swDocPART: 0, C.swDocASSEMBLY: 1, C.swDocDRAWING: 2}
@@ -292,10 +297,17 @@ def save_dirty(dry_run=False):
     todo.sort(key=lambda d: order.get(d.GetType(), 3))
     out = []
     for d in todo:
+        try:
+            if not upgrade:
+                sw_version.check_save(d, "save_dirty")
+        except sw_version.UpgradeRefused as e:
+            out.append({"document": d.GetPathName(), "ok": None if dry_run else False, "refus": str(e)})
+            continue
         if dry_run:
             out.append({"document": d.GetPathName(), "ok": None})
             continue
-        ok, err, warn = d.Save3(C.swSaveAsOptions_Silent, 0, 0)  # Errors/Warnings sont inout
+        with sw_version.allow_upgrade():  # vérifié juste au-dessus, ou demandé
+            ok, err, warn = d.Save3(C.swSaveAsOptions_Silent, 0, 0)  # Errors/Warnings sont inout
         out.append({"document": d.GetPathName(), "ok": bool(ok), "erreurs": err, "avertissements": warn})
     return out
 
@@ -327,6 +339,7 @@ def tree(doc=None, max_components=500, with_mates=True, with_refs=True):
             "configuration": cast(d.ConfigurationManager, "IConfigurationManager").ActiveConfiguration.Name
             if kind != C.swDocDRAWING else None,
             "modifie": bool(d.GetSaveFlag()),
+            "converti": sw_version.converted(d),  # d'une version plus ancienne, pas encore enregistré
         },
         "erreurs": whats_wrong(d),
     }

@@ -69,6 +69,7 @@ import sw_helpers  # noqa: E402
 import sw_hidden  # noqa: E402
 import sw_nodraw  # noqa: E402
 import sw_types  # noqa: E402
+import sw_version  # noqa: E402
 import swmcp_core as core  # noqa: E402
 
 MIN_MAJOR = 33  # SolidWorks 2025 = révision 33.x
@@ -305,7 +306,7 @@ def _fault(sw, pid, reason):
     sw_fault.record(pid, reason, docs=None)  # d'abord : si SolidWorks meurt ci-dessous, la trace existe
     closed, docs = None, None
     try:
-        closed = sw_hidden.close_own(sw, _cast)
+        closed = sw_hidden.close_own(sw, _cast, look=False)
         docs = sw_hidden.describe_docs(sw, _cast)
     except Exception:  # noqa: BLE001
         pass
@@ -465,6 +466,8 @@ def _sw_state(h=None):
         doc = _active_doc()
         st["active_doc"] = doc.GetTitle() if doc is not None else None
         st["active_dirty"] = bool(doc.GetSaveFlag()) if doc is not None else None
+        if st["active_dirty"] and sw_version.converted(doc):
+            st["active_converted"] = True  # d'une version plus ancienne : « modifié » ne veut pas dire édité
     except Exception:  # noqa: BLE001
         st["active_doc"] = None
     try:
@@ -487,6 +490,8 @@ def _ping(_out=None):
     if doc is not None:
         active = {"title": doc.GetTitle(), "type": _DOC_KIND.get(doc.GetType(), doc.GetType()),
                   "path": doc.GetPathName() or None, "dirty": bool(doc.GetSaveFlag())}
+        if active["dirty"] and sw_version.converted(doc):
+            active["converted"] = True
     st = _sw_state()
     nxt, hint = core.ping_next(True, dialogs=st.get("dialogs") or [])
     known = sw_fault.current(_sw_pid(sw))
@@ -813,6 +818,9 @@ HELPERS FIRST (all preloaded, units in key suffixes: _mm, _mm3, _g, _deg):
   open_doc, opened(path), activate, close_doc, reload(doc), rename(doc, f, new), quiet(), dialogs()
   close_own() closes what scripts opened; show(doc) leaves a document in a window for the user
   save_verified(doc) (only after a backup; never save without the user's agreement), export_step
+  A file made in an older SolidWorks reads dirty as soon as it is open. Saving it is REFUSED (error.kind "old_format"):
+  the older version could not open it any more. upgrade=True, or `with allow_upgrade():` around a direct save, only
+  if the user wants it. save_state(doc) tells conversion from a real edit
   ref = watch_places(asm, names) before an edit, save_watched(asm, names, ref) to save: raises if a named
   part jumped in any configuration (assemblies whose mates have several solutions, e.g. angle mates)
   report(obj) prints one compact JSON line. Sketches: sketch_* (docs/SKETCH_METHOD.md).
@@ -843,7 +851,8 @@ def _build_server():
     @mcp.tool()
     async def sw_ping() -> CallToolResult:
         """Light check that SolidWorks 2025+ answers. JSON: {ok, running, revision, active_doc:{title,
-        type, path, dirty}, dialogs, next, hint}. `next` is one of ok | busy_wait | dialog_open |
+        type, path, dirty, converted}, dialogs, next, hint}. converted (only when true): made in an older
+        SolidWorks, dirty for that reason; saving it would upgrade the file. `next` is one of ok | busy_wait | dialog_open |
         restart_needed | sw_not_running: do what `hint` says. Answers at once while a job holds SolidWorks."""
         b = _busy()
         if b:

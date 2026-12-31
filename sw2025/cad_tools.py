@@ -40,7 +40,9 @@ if _here not in sys.path:
     sys.path.insert(0, _here)
 import sw_guard  # noqa: E402
 import sw_hidden  # noqa: E402
+import sw_version  # noqa: E402
 import swmcp_core  # noqa: E402
+from sw_version import allow_upgrade  # noqa: E402
 
 __all__ = [
     # namespace conveniences (avoid NameError in scripts)
@@ -49,6 +51,7 @@ __all__ = [
     "open_doc", "opened", "open_windows", "activate", "close_doc", "close_own", "show", "feature", "ftype", "body_list",
     "dim_input_off", "quiet", "dialogs", "rebuild", "copy_to_scratch", "backup_zip", "save_verified", "timed_log",
     "watch_places", "places_moved", "save_watched", "PlaceMoved",
+    "save_state", "allow_upgrade",
     # checks
     "part_check", "asm_check", "snapshot_all", "nothing_moved",
     # inventory and manufacturability
@@ -190,7 +193,8 @@ def opened(path, readonly=False, keep=False):
     """with opened(path_of_a_scratch_copy) as d: ...
     Opens the document (or reuses it if already open) and closes it at the end if this
     block opened it, unless keep=True. Unsaved changes are DISCARDED on close (a
-    warning is printed): save inside the block with save_verified(d) if they matter.
+    warning is printed, except when only the opening converted an older file): save inside
+    the block with save_verified(d) if they matter.
     Warns when more than MAX_WINDOWS documents have their own window."""
     H = _H()
     was_open = H.swApp.GetOpenDocumentByName(path) is not None
@@ -203,8 +207,13 @@ def opened(path, readonly=False, keep=False):
         yield d
     finally:
         if not was_open and not keep:
-            if d.GetSaveFlag():
+            kind, why = sw_hidden.unsaved(d)
+            if kind == sw_version.EDITED:
                 print(f"WARNING: closing {d.GetTitle()} with unsaved changes (discarded)")
+            elif kind == sw_version.UNKNOWN:
+                print(f"WARNING: closing {d.GetTitle()} without saving: {why}")
+            elif kind == sw_version.CONVERTED:
+                print(f"note: {d.GetTitle()} closed without saving: {why} ({sw_version.NOT_SEEN})")
             H.swApp.CloseDoc(d.GetTitle())
 
 
@@ -240,19 +249,42 @@ def activate(doc_or_title):
 @_logged
 def close_doc(doc, only_if_clean=True):
     """Close a document. only_if_clean=True refuses to close one with unsaved changes
-    (returns False) instead of silently discarding them."""
+    (returns False) instead of silently discarding them. A document from an older SolidWorks
+    reads as unsaved from the start: it is closed when nothing but that conversion is found
+    in it, and kept, with the reason printed, when a real edit cannot be ruled out."""
     H = _H()
     d = _cast(doc, "IModelDoc2")
-    if only_if_clean and d.GetSaveFlag():
-        return False
+    if only_if_clean:
+        kind, why = sw_hidden.unsaved(d)
+        if kind == sw_version.UNKNOWN:
+            print(f"close_doc: {d.GetTitle()} kept open: {why}. close_doc(d, only_if_clean=False) drops it.")
+        if kind not in (sw_version.CLEAN, sw_version.CONVERTED):
+            return False
+        if kind == sw_version.CONVERTED:
+            print(f"note: {d.GetTitle()} closed without saving: {why} ({sw_version.NOT_SEEN})")
     H.swApp.CloseDoc(d.GetTitle())
     return True
+
+
+def save_state(doc=None):
+    """What a save or a close of this document means -> {dirty, converted, real_edit, why, would_upgrade}.
+    converted: made in an older SolidWorks and only converted in memory; GetSaveFlag is True for that reason alone.
+    real_edit: True, False, or None when an edit cannot be told from the conversion (`why` says so).
+    would_upgrade: files that a save would write in this version's format, which the older SolidWorks
+    can then not open: save_verified refuses it without upgrade=True."""
+    d = _H()._doc(doc)
+    kind, why = sw_hidden.unsaved(d)
+    return {"dirty": bool(d.GetSaveFlag()), "converted": sw_version.converted(d),
+            "real_edit": {sw_version.EDITED: True, sw_version.UNKNOWN: None}.get(kind, False), "why": why,
+            "would_upgrade": sw_version.would_upgrade(d)}
 
 
 @_logged
 def close_own(discard=False):
     """Close every document scripts opened in this SolidWorks, never another one (it may be the user's). One with
-    unsaved changes is left, unless discard=True (nothing is saved). -> {closed, left_unsaved, not_ours}."""
+    unsaved changes is left, unless discard=True (nothing is saved). -> {closed, left_unsaved, not_ours}.
+    Documents from an older SolidWorks read as unsaved from the start: they are closed too (listed in `converted`) when
+    nothing but that conversion is found in them, and left with a reason (`why_left`) when an edit cannot be ruled out."""
     H = _H()
     return sw_hidden.close_own(H.swApp, H.cast, discard)
 
@@ -446,15 +478,20 @@ def backup_zip(src_dir, zip_path, exts=(".sldprt", ".sldasm", ".slddrw", ".sldma
 
 
 @_logged
-def save_verified(doc):
+def save_verified(doc, upgrade=False):
     """Save3 silently, then check the file on disk was written and nothing is left dirty.
-    Returns {ok, errors, warnings, mtime_changed, dirty}."""
+    Returns {ok, errors, warnings, mtime_changed, dirty}. Raises UpgradeRefused, before anything is
+    written, when the file (or one the assembly or drawing uses) was made in an older SolidWorks: that
+    SolidWorks could not open it any more. upgrade=True goes ahead, only if the user wants it."""
     sw_guard.check_model_write(_cast(doc, "IModelDoc2").GetPathName(), "save_verified")
     H = _H()
     d = _cast(doc, "IModelDoc2")
     path = d.GetPathName()
+    if not upgrade:
+        sw_version.check_save(d, "save_verified")
     m0 = os.path.getmtime(path) if path and os.path.exists(path) else None
-    ok, err, warn = d.Save3(H.C.swSaveAsOptions_Silent, 0, 0)
+    with allow_upgrade():       # checked just above, or asked for
+        ok, err, warn = d.Save3(H.C.swSaveAsOptions_Silent, 0, 0)
     m1 = os.path.getmtime(path) if path and os.path.exists(path) else None
     return {"ok": bool(ok) and not err, "errors": err, "warnings": warn,
             "mtime_changed": m0 != m1, "dirty": bool(d.GetSaveFlag())}
@@ -520,7 +557,7 @@ def places_moved(before, after, tol_mm=1e-3, tol_deg=1e-3):
 
 
 @_logged
-def save_watched(doc, names, ref=None, tol_mm=1e-3, tol_deg=1e-3):
+def save_watched(doc, names, ref=None, tol_mm=1e-3, tol_deg=1e-3, upgrade=False):
     """save_verified for an assembly whose mates have more than one solution (angle mates, ...):
     a rebuild, a configuration change or the save can jump a part to another one without any error.
         ref = watch_places(asm, names)      # BEFORE the first edit; again after a move that is meant
@@ -529,13 +566,16 @@ def save_watched(doc, names, ref=None, tol_mm=1e-3, tol_deg=1e-3):
     Raises PlaceMoved before writing ("NOT SAVED") if a component left ref in any configuration, and
     after writing ("SAVED, BUT") if the save moved one: put the backup back. Without ref only the save
     itself is watched. Returns save_verified's dict (its `dirty` is read right after the save: the
-    check that follows switches configurations and can mark the document modified) + watched."""
+    check that follows switches configurations and can mark the document modified) + watched.
+    upgrade: as in save_verified."""
     sw_guard.check_model_write(_cast(doc, "IModelDoc2").GetPathName(), "save_watched")
+    if not upgrade:
+        sw_version.check_save(_cast(doc, "IModelDoc2"), "save_watched")
     before = watch_places(doc, names)
     bad = places_moved(ref, before, tol_mm, tol_deg) if ref is not None else []
     if bad:
         raise PlaceMoved("NOT SAVED, a watched component is not where it was: " + "; ".join(bad))
-    r = save_verified(doc)
+    r = save_verified(doc, upgrade)
     if not r["ok"]:
         raise RuntimeError(f"save failed: {r}")
     try:
@@ -1850,6 +1890,7 @@ def reload(doc=None, discard=False):
     """Reload a document from disk: close it without saving and open it again with
     open_doc, then re-activate what was active. Refuses when it has unsaved changes
     unless discard=True (the changes are then lost; the file on disk is untouched).
+    An older file that was only converted by its opening has nothing to lose.
     Returns the new IModelDoc2. [42 ReloadOrReplace scripts, 29 % failed on the
     signature]"""
     H = _H()
@@ -1857,8 +1898,11 @@ def reload(doc=None, discard=False):
     path = d.GetPathName()
     if not path:
         raise ValueError(f"{d.GetTitle()} was never saved: nothing to reload")
-    if d.GetSaveFlag() and not discard:
-        raise RuntimeError(f"{d.GetTitle()} has unsaved changes: reload(doc, discard=True) to drop them")
+    if not discard:
+        kind, why = sw_hidden.unsaved(d)
+        if kind not in (sw_version.CLEAN, sw_version.CONVERTED):
+            raise RuntimeError(f"{d.GetTitle()} has {why if kind == sw_version.EDITED else 'perhaps unsaved changes (' + why + ')'}: "
+                               "reload(doc, discard=True) to drop them")
     act = _cast(H.swApp.ActiveDoc, "IModelDoc2")
     act_path = act.GetPathName() if act is not None else None
     ro = bool(d.IsOpenedReadOnly()) if hasattr(d, "IsOpenedReadOnly") else False
@@ -1870,6 +1914,8 @@ def reload(doc=None, discard=False):
         nd = dd
         if r not in (0, None):
             print(f"WARNING: ReloadOrReplace returned {r} ({H.enum_name('swComponentReloadError_e', r)})")
+        else:
+            sw_version.note_opened(nd)
     else:
         nd = open_doc(path, readonly=ro)
     if act_path and act_path.lower() != path.lower():

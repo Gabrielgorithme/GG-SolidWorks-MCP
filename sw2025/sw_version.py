@@ -1,0 +1,237 @@
+"""Documents made in an older SolidWorks: read them freely, never write them in the new format by accident.
+
+SolidWorks converts an older document in memory when it opens it. Nothing is written yet, but GetSaveFlag already
+answers True, so the document looks edited; one save then writes it in the running version's format, and the older
+SolidWorks can never open it again. The file would be lost for a PC that still runs the older version.
+
+  converted(d)     the document is in that state (IModelDocExtension.IsConverted, or the file's own version history)
+  check_save(...)  called before every save (helpers, and the guarded API members of sw_guard): raises UpgradeRefused
+  allow_upgrade()  `with allow_upgrade(): ...` lifts it for a block; the helpers take upgrade=True
+  unsaved(d)       what closing the document would lose
+
+What a real edit is, as far as it can be known: there is no API that answers it for a converted document. So sw_hidden
+calls note_opened(d) right after a script's hidden open: update stamp, features, configurations, custom properties,
+equations, material, component places, drawing views. The same reading later means nothing of that changed.
+NOT seen by it: colours of a face or a feature, annotation texts, display states, saved views (NOT_SEEN; the helpers say
+so when they close such a document). A rebuild changes the update stamp, so a document that was only rebuilt cannot be
+told from an edited one. Every doubt keeps the document open.
+"""
+import os
+import re
+from contextlib import contextmanager
+
+CAD = (".sldprt", ".sldasm", ".slddrw", ".sldlfp", ".prtdot", ".asmdot", ".drwdot")
+COPY, REFERENCES = 2, 4          # swSaveAsOptions_Copy, swSaveAsOptions_SaveReferenced
+MAX_NOTED = 60                   # documents read after one open; the rest are never closed as "only converted"
+CLEAN, CONVERTED, EDITED, UNKNOWN = "clean", "converted", "edited", "unknown"
+NOT_SEEN = "colours of faces and features, annotation texts and display states are not checked"
+
+_state = {"sw": None, "cast": None, "allow": 0}
+_seen = {}                       # document key -> its reading right after the conversion
+
+
+class UpgradeRefused(RuntimeError):
+    """A save that would write an older document in the format of this SolidWorks."""
+
+
+def bind(sw, cast):
+    """Done by the server for each script: an override left open by an earlier one ends here."""
+    if _state["sw"] is not sw:
+        _seen.clear()
+    _state.update(sw=sw, cast=cast, allow=0)
+
+
+def _cast(o, name):
+    return _state["cast"](o, name) if _state["cast"] else o
+
+
+def as_document(o):
+    """o as IModelDoc2, or None when no application is bound."""
+    return _state["cast"](o, "IModelDoc2") if _state["cast"] else None
+
+
+def _ext(d):
+    return _cast(d.Extension, "IModelDocExtension")
+
+
+def _norm(p):
+    return os.path.normcase(os.path.normpath(p)) if p else ""
+
+
+def _is_cad(p):
+    return os.path.splitext(p or "")[1].lower() in CAD
+
+
+def _major(history):
+    """Release code of the newest entry: ("17000[2024/100]", "18000[2025/60]") -> 18000."""
+    codes = [int(m.group()) for m in (re.match(r"\s*\d+", str(x)) for x in history or ()) if m]
+    return max(codes) if codes else None
+
+
+def _older_file(path, d):
+    """The file on disk was last saved by an older release than the one that holds document d."""
+    try:
+        disk, now = _major(_state["sw"].VersionHistory(path)), _major(d.VersionHistory())
+    except Exception:  # noqa: BLE001 - no application bound, file gone
+        return False
+    return disk is not None and now is not None and disk < now
+
+
+def converted(d):
+    """True: opened from an older format and not saved since. A document that was never saved is not concerned.
+    The help describes IsConverted for the ACTIVE document, and a document without a window never is: when it says no,
+    the version history of the file is compared with that of the open document."""
+    try:
+        path = d.GetPathName()
+    except Exception:  # noqa: BLE001 - closing
+        return False
+    if not _is_cad(path):
+        return False
+    try:
+        if _ext(d).IsConverted():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return _older_file(path, d)
+
+
+# ---------------------------------------------------------------- saving
+@contextmanager
+def allow_upgrade():
+    """with allow_upgrade(): doc.Save3(1, 0, 0)   -> the block may write older documents in this SolidWorks' format.
+    The older SolidWorks can then no longer open them. Only when the user wants the files upgraded."""
+    _state["allow"] += 1
+    try:
+        yield
+    finally:
+        _state["allow"] = max(0, _state["allow"] - 1)
+
+
+def _references(d):
+    """Paths of the open documents this one uses that a save could upgrade with it."""
+    own, old = _norm(d.GetPathName()), []
+    try:
+        for x in _state["sw"].GetDocuments() or ():
+            x = _cast(x, "IModelDoc2")
+            if _norm(x.GetPathName()) != own and x.GetSaveFlag() and converted(x):
+                old.append(x.GetPathName())
+    except Exception:  # noqa: BLE001 - no application bound
+        return []
+    if not old:
+        return []
+    try:
+        used = {_norm(p) for p in _ext(d).GetDependencies(True, False, False, False, False) or ()}
+    except Exception:  # noqa: BLE001 - not readable: count them all
+        return old
+    return [p for p in old if _norm(p) in used]
+
+
+def would_upgrade(d, target=None, options=0):
+    """Files a save would write in the new format although they were made in an older one. target: the path of a
+    save-as (None = the document's own file). options: swSaveAsOptions_e."""
+    own = d.GetPathName()
+    if target and not _is_cad(target):
+        return []                                  # an export
+    same = not target or _norm(target) == _norm(own)
+    out = []
+    if same and converted(d):
+        out.append(own)
+    elif not same and os.path.exists(target) and _older_file(target, d):
+        out.append(target)
+    options = options if isinstance(options, int) else 0
+    if _state["sw"] is not None and (options & REFERENCES or (not options & COPY and d.GetType() in (2, 3))):
+        out += [p for p in _references(d) if p not in out]     # saving an assembly or a drawing can save its parts
+    return out
+
+
+def check_save(d, what, target=None, options=0):
+    """Raise UpgradeRefused when this save would upgrade an older file, unless allow_upgrade() is on."""
+    if _state["allow"] or d is None:
+        return
+    files = would_upgrade(d, target, options)
+    if files:
+        more = f" and {len(files) - 5} more" if len(files) > 5 else ""
+        raise UpgradeRefused(
+            f"{what} refused, nothing was written: {', '.join(files[:5])}{more} was made in an older SolidWorks and is "
+            "converted in memory only. This save would write it in the format of the running version, and the older "
+            "SolidWorks could then no longer open it. If the user wants that: upgrade=True in the saving helpers, or "
+            "`with allow_upgrade():` around a direct save.")
+
+
+# ---------------------------------------------------------------- closing
+def _properties(ext, name):
+    pm = _cast(ext.CustomPropertyManager(name), "ICustomPropertyManager")
+    return [(n, str(pm.Get4(n, False))) for n in pm.GetNames() or ()]
+
+
+def _look(d):
+    """What can be read cheaply of a document's state, or None if a reading failed."""
+    try:
+        ext, kind = _ext(d), d.GetType()
+        fm = _cast(d.FeatureManager, "IFeatureManager")
+        configs = list(d.GetConfigurationNames() or ()) if kind != 3 else []
+        out = {"update stamp": d.GetUpdateStamp(), "needs rebuild": ext.NeedsRebuild2,
+               "features": [_cast(f, "IFeature").Name for f in fm.GetFeatures(False) or ()],
+               "configurations": configs,
+               "custom properties": [(c, _properties(ext, c)) for c in ["", *configs]]}
+        eq = _cast(d.GetEquationMgr(), "IEquationMgr") if kind != 3 else None
+        out["equations"] = [eq.Equation(i) for i in range(eq.GetCount())] if eq is not None else []
+        if kind == 1:
+            part = _cast(d, "IPartDoc")
+            out["material"] = [str(part.GetMaterialPropertyName2(c, "")) for c in configs]
+            out["part colour"] = str(d.MaterialPropertyValues)
+        elif kind == 2:
+            comps = [_cast(c, "IComponent2") for c in _cast(d, "IAssemblyDoc").GetComponents(True) or ()]
+            out["components"] = [(c.Name2, c.GetPathName(), c.GetSuppression2(), c.ReferencedConfiguration,
+                                  str(_cast(c.Transform2, "IMathTransform").ArrayData) if c.Transform2 is not None else None)
+                                 for c in comps]
+        else:
+            views = [_cast(v, "IView") for sheet in _cast(d, "IDrawingDoc").GetViews() or () for v in sheet]
+            out["views"] = [(v.GetName2(), str(v.Position), v.ScaleDecimal, v.GetAnnotationCount()) for v in views]
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def note_opened(d, key=None):
+    """Right after a script opened d without a window: remember what a document converted by that open looks like."""
+    try:
+        if d.GetSaveFlag() and converted(d):
+            seen = _look(d)
+            if seen is not None:
+                _seen[key or _norm(d.GetPathName())] = seen
+    except Exception:  # noqa: BLE001 - a missing note only means that the document is kept open later
+        pass
+
+
+def forget(key):
+    """Somebody else can have worked on it since (it was in a window)."""
+    _seen.pop(key, None)
+
+
+def prune(open_keys):
+    for k in [k for k in _seen if k not in open_keys]:
+        del _seen[k]
+
+
+def unsaved(d, look=True):
+    """(kind, why): what is lost if d is closed without saving. CLEAN and CONVERTED: nothing, as far as can be known.
+    EDITED: a real edit. UNKNOWN: converted from an older format, and an edit cannot be ruled out.
+    look=False: no reading of the model (a SolidWorks that had a fault)."""
+    if not d.GetSaveFlag():
+        return CLEAN, ""
+    if not converted(d):
+        return EDITED, "unsaved changes"
+    was = _seen.get(_norm(d.GetPathName()))
+    if was is None or not look:
+        return UNKNOWN, ("converted from an older SolidWorks when it was opened; there is no reading of it from that "
+                         "moment to compare with, so a real edit cannot be ruled out")
+    now = _look(d)
+    if now is None:
+        return UNKNOWN, "converted from an older SolidWorks; its state could not be read again"
+    diff = [k for k in was if was[k] != now.get(k)]
+    if not diff:
+        return CONVERTED, "only converted from an older SolidWorks"
+    if set(diff) <= {"update stamp", "needs rebuild"}:
+        return UNKNOWN, "converted from an older SolidWorks, and rebuilt or edited since it was opened"
+    return EDITED, "changed since it was opened: " + ", ".join(diff)

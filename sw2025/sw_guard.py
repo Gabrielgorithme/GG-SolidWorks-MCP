@@ -15,6 +15,11 @@ Server-side write guard: read-only mode and a deny-path list.
       a file under these folders (e.g. a synced cloud folder that must not be written
       from this machine).
 
+  Older documents
+      In any mode, a save that would write a document made in an older SolidWorks in the
+      running version's format is refused (sw_version.UpgradeRefused), unless it is inside
+      `with allow_upgrade():`.
+
 Enforced at the API level (the generated wrapper methods are patched), not by
 scanning the script text, so a renamed variable or a helper cannot get around it by
 accident. It is a guard against mistakes, not a sandbox: a script that deliberately
@@ -22,10 +27,12 @@ uses os or shutil to write files is not stopped (the client-side check covers th
 """
 
 import functools
+import inspect
 import os
 import sys
 
 import sw_fault
+import sw_version
 
 
 class ReadOnlyError(PermissionError):
@@ -98,7 +105,28 @@ API_WRITES = {
     ("ISldWorks", "ReplaceReferencedDocument"): "arg0",
 }
 
+# members that can write an older document in this version's format (sw_version.check_save)
+UPGRADES = {"Save", "Save2", "Save3", "SaveSilent", "SaveTo3DExperience",
+            "SaveAs", "SaveAs2", "SaveAs3", "SaveAs4", "SaveAsSilent"}
+
 _installed = {}
+
+
+def _call(orig, a, k):
+    """{parameter name: value} of one call, whether given by position or by name."""
+    code = inspect.unwrap(orig).__code__
+    return {**dict(zip(code.co_varnames[1:code.co_argcount], a)), **k}
+
+
+def _doc_of(obj):
+    """The document a member acts on (an extension and an assembly do not give a path themselves), or None."""
+    if hasattr(obj, "GetPathName"):
+        return obj
+    try:
+        d = getattr(obj, "Document", None)
+        return d if d is not None else sw_version.as_document(obj)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _target(self, how, args):
@@ -109,6 +137,18 @@ def _target(self, how, args):
             return None
     i = int(how[3:])
     return args[i] if len(args) > i and isinstance(args[i], str) else None
+
+
+def _check_upgrade(self, name, orig, call):
+    cname, member = name.split(".")
+    if member not in UPGRADES or not cname.startswith("IModelDoc"):
+        return
+    options = call.get("Options")
+    options = options if isinstance(options, int) else 0
+    if call.get("SaveAsCopy"):
+        options |= sw_version.COPY
+    target = call.get(inspect.unwrap(orig).__code__.co_varnames[1]) if member.startswith("SaveAs") else None
+    sw_version.check_save(_doc_of(self), name, target, options)
 
 
 def install(mod):
@@ -132,6 +172,7 @@ def install(mod):
             sw_fault.refuse_if_faulted(__name)
             if readonly() or deny_paths():
                 check_model_write(_target(self, __how, a), __name)
+            _check_upgrade(self, __name, __orig, _call(__orig, a, k))
             return __orig(self, *a, **k)
         setattr(cls, member, guarded)
         _installed[key] = orig

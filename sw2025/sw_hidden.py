@@ -25,7 +25,8 @@ During a script (fast=True):
   SKETCH_EDIT members    (opening a sketch) likewise: in a document without a window SolidWorks opens no sketch and
                          says nothing. need_window(doc) does the same for a helper that knows its document.
   SaveAs*                a document saved under another name is followed under it.
-  CloseDoc               also closes, if unchanged, the parts SolidWorks opened by itself with that document.
+  CloseDoc               also closes, if unchanged, the parts SolidWorks opened by itself with that document. A part that
+                         only the opening converted from an older version counts as unchanged (sw_version).
 
 Off switch: SWMCP_HIDDEN_OPEN=0 in the server's environment (read at each call), or fast=False for one script.
 
@@ -38,6 +39,7 @@ import os
 import time
 from contextlib import contextmanager
 
+import sw_version
 import swmcp_core as core
 
 PART, ASSEMBLY, DRAWING = 1, 2, 3
@@ -93,7 +95,7 @@ def _visible(d):
 class _Run:
     def __init__(self, sw, cast):
         self.sw, self.cast = sw, cast
-        self.opened, self.activated = [], []
+        self.opened, self.activated, self.kept = [], [], {}
         self.windows = {k for k, d in open_keys(sw, cast).items() if _visible(d)}       # before the script
 
 
@@ -179,10 +181,11 @@ def _write_ledger(pid, rows):
 
 
 def _ledger_update(sw, cast, add=(), show=None):
-    pid = _pid(sw)
+    pid, now = _pid(sw), open_keys(sw, cast)
+    sw_version.prune(now)
     if pid is None:
         return
-    rows, now = read_ledger(pid), open_keys(sw, cast)
+    rows = read_ledger(pid)
     for k in add:
         rows.setdefault(k, {"t": time.time(), "shown": False})
     if show in rows:
@@ -192,34 +195,60 @@ def _ledger_update(sw, cast, add=(), show=None):
 
 def describe_docs(sw, cast):
     """[{title, path, dirty, visible, ours}] of every open document. ours = a script opened it and nobody has put
-    it in a window since (a visible one that no script left visible may have been taken over by the user)."""
+    it in a window since (a visible one that no script left visible may have been taken over by the user).
+    converted: True is added to a dirty one that was made in an older SolidWorks and not saved since."""
     rows, out = read_ledger(_pid(sw)), []
     for k, d in open_keys(sw, cast).items():
         vis = bool(d.Visible)
-        out.append({"title": d.GetTitle(), "path": d.GetPathName(), "dirty": bool(d.GetSaveFlag()), "visible": vis,
-                    "ours": k in rows and (not vis or bool(rows[k].get("shown")))})
+        row = {"title": d.GetTitle(), "path": d.GetPathName(), "dirty": bool(d.GetSaveFlag()), "visible": vis,
+               "ours": k in rows and (not vis or bool(rows[k].get("shown")))}
+        if row["dirty"] and sw_version.converted(d):
+            row["converted"] = True
+        out.append(row)
     return out
 
 
-def close_own(sw, cast, discard=False):
+def unsaved(d, look=True):
+    """sw_version.unsaved, for a document that can also have been in a window: there the user can have edited it."""
+    k = key(d)
+    if k in _shown or (_visible(d) and not (_script and k in _script.activated and k not in _script.windows)):
+        sw_version.forget(k)
+    return sw_version.unsaved(d, look)
+
+
+def close_own(sw, cast, discard=False, look=True):
     """Close the documents scripts opened (never another one). One with unsaved changes only with discard=True, and
-    then nothing is saved. -> {closed, left_unsaved, not_ours} (titles)."""
-    closed, unsaved = [], []
+    then nothing is saved. -> {closed, left_unsaved, not_ours} (titles). For documents from an older SolidWorks also
+    converted (closed without saving: nothing but the conversion was found in them) and why_left {title: reason}."""
+    closed, unsaved_, converted, why_left = [], [], [], {}
     for _ in range(500):
-        rows = [r for r in describe_docs(sw, cast) if r["ours"] and r["title"] not in unsaved + closed]
+        rows = [r for r in describe_docs(sw, cast) if r["ours"] and r["title"] not in unsaved_ + closed]
         if not rows:
             break
         # a drawing or an assembly before what it uses: closing it unloads its parts
         rows.sort(key=lambda r: {".slddrw": 0, ".sldasm": 1}.get(os.path.splitext(r["path"])[1].lower(), 2))
         r = rows[0]
         if r["dirty"] and not discard:
-            unsaved.append(r["title"])
-            continue
+            kind = sw_version.EDITED
+            if r.get("converted"):
+                kind, why = unsaved(open_keys(sw, cast)[_norm(r["path"])], look)
+                if kind == sw_version.CONVERTED:
+                    converted.append(r["title"])
+                else:
+                    why_left[r["title"]] = why
+            if kind != sw_version.CONVERTED:
+                unsaved_.append(r["title"])
+                continue
         sw.CloseDoc(r["title"])
         closed.append(r["title"])
     _ledger_update(sw, cast)
     left = describe_docs(sw, cast)
-    return {"closed": closed, "left_unsaved": unsaved, "not_ours": [r["title"] for r in left if not r["ours"]]}
+    out = {"closed": closed, "left_unsaved": unsaved_, "not_ours": [r["title"] for r in left if not r["ours"]]}
+    if converted:
+        out["converted"] = converted
+    if why_left:
+        out["why_left"] = why_left
+    return out
 
 
 # ---------------------------------------------------------------- one script
@@ -257,6 +286,7 @@ def begin(sw, cast):
             if run.activated and _front:
                 _push(sw, cast, _front[-1])
             left = [now[k].GetTitle() for k in dict.fromkeys(run.opened) if k in now]
+            left += [t for k, t in run.kept.items() if k in now and k not in run.opened]
             _ledger_update(sw, cast)
         except Exception as e:  # noqa: BLE001 - SolidWorks gone
             errs.append(f"{type(e).__name__}: {str(e)[:120]}")
@@ -334,6 +364,10 @@ def _opening(orig):
             if kk in new:
                 run.opened.append(kk)
                 _with[kk] = [x for x in new if x != kk]
+            now = open_keys(self, run.cast)
+            for x in sorted(new, key=lambda x: x != kk)[:sw_version.MAX_NOTED]:      # the document asked for first
+                if x in now and not _visible(now[x]):
+                    sw_version.note_opened(now[x], x)
             _ledger_update(self, run.cast, new)
             if not own:
                 if d.Visible:                               # it was open in a window already: bring that one forward,
@@ -391,8 +425,12 @@ def _closing(orig):
                 if d is None or c in run.opened or c in _shown or any(c in v for v in _with.values()):
                     continue
                 try:
-                    if not d.GetSaveFlag():
+                    kind, why = unsaved(d)
+                    if kind in (sw_version.CLEAN, sw_version.CONVERTED):
                         orig(self, d.GetTitle())
+                        run.kept.pop(c, None)
+                    else:
+                        run.kept[c] = f"{d.GetTitle()} (came with {os.path.basename(kk)}, kept: {why})"
                 except Exception:  # noqa: BLE001
                     pass
         for kk in [x for x in _front if x not in now]:

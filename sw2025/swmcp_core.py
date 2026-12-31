@@ -191,7 +191,7 @@ def script_line(tb_text, filename="<sw_script>"):
 
 
 _OWN_MODULES = {"server.py", "swmcp_core.py", "sw_helpers.py", "cad_tools.py", "sketch_intent.py", "sw_calllog.py",
-                "sw_fault.py", "sw_guard.py", "sw_hidden.py", "sw_nodraw.py", "sw_types.py"}
+                "sw_fault.py", "sw_guard.py", "sw_hidden.py", "sw_nodraw.py", "sw_types.py", "sw_version.py"}
 _LIBRARY = re.compile(r"[\\/](site-packages|gen_py|win32com|lib)[\\/]|^<frozen", re.I)
 
 
@@ -322,6 +322,11 @@ def _classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
     if exc_type == "DeniedPathError" or "SWMCP_DENY_PATHS" in msg:
         err.update(kind="denied_path", hint="Writing there is not allowed from this server (SWMCP_DENY_PATHS). "
                    "Write to a scratch folder instead.")
+        return err
+    if exc_type == "UpgradeRefused":
+        err.update(kind="old_format", hint="The file was made in an older SolidWorks; saving it here means that version can never "
+                   "open it again. Do not save: read it, or work on a copy (copy_to_scratch). Only if the user said the files may be "
+                   "upgraded: save_verified(d, upgrade=True), or `with allow_upgrade():` around a direct save.")
         return err
     # 2b. dialog refusal from quiet()
     if "refusing to continue" in low or "open dialog" in low:
