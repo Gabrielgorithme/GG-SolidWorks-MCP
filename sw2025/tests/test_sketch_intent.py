@@ -159,5 +159,50 @@ class FoldDelete(unittest.TestCase):
         self.assertEqual(p.feats, {})
 
 
+@unittest.skipUnless(HAVE, "pywin32 missing")
+class ScratchCopy(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        import types
+        from unittest import mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(si._left.clear)
+        app = types.SimpleNamespace(CloseDoc=lambda t: None, DocumentVisible=lambda on, kind: None)
+        H = types.SimpleNamespace(swApp=app, open_doc=lambda p: types.SimpleNamespace(GetPathName=lambda: p, GetTitle=lambda: "copy"))
+        for p in (mock.patch.object(si, "_H", lambda: H), mock.patch.object(si, "_cast", lambda o, _n: o),
+                  mock.patch.object(si.time, "sleep", lambda s: None), mock.patch.dict(os.environ, SWMCP_SCRATCH_DIR=self.tmp.name)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.mock = mock
+
+    def test_a_locked_copy_does_not_hide_the_result(self):
+        p, q = (os.path.join(self.tmp.name, n) for n in ("a.SLDPRT", "b.SLDPRT"))
+        for x in (p, q):
+            open(x, "w").close()
+        c = self.mock.Mock()
+        with self.mock.patch.object(si.os, "remove", side_effect=PermissionError("in use")):
+            si._copy_close(c, p)
+        self.assertTrue(os.path.exists(p))
+        si._copy_close(c, q)                                       # the next one also takes the leftover
+        self.assertEqual(os.listdir(self.tmp.name), [])
+
+    def test_works_on_a_read_only_server(self):
+        import sw_guard
+
+        def save_as(path, *_a):
+            sw_guard.check_model_write(path, "SaveAs3")
+            open(path, "w").close()
+            return True
+        d = self.mock.Mock()
+        d.GetTitle.return_value, d.Extension.SaveAs3 = "arm.SLDPRT", save_as
+        with self.mock.patch.dict(os.environ, SWMCP_READONLY="1"):
+            c, path = si._copy_open(d, "vol")
+            sw_guard.refuse_if_readonly("set_dim", c)              # a dimension of the copy may be tried
+            si._copy_close(c, path)
+            with self.assertRaises(PermissionError):
+                sw_guard.refuse_if_readonly("set_dim", c)
+
+
 if __name__ == "__main__":
     unittest.main()

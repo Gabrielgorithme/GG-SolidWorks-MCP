@@ -99,6 +99,25 @@ class Guard(unittest.TestCase):
             with self.assertRaises(sw_guard.ReadOnlyError):
                 sw_guard.guarded_open()(os.path.join(self.tmp.name, "x.SLDPRT"), "wb")
 
+    def test_readonly_allows_a_helpers_own_scratch_copy_only(self):
+        copy, other = os.path.join(self.tmp.name, "patch_a.SLDPRT"), os.path.join(self.tmp.name, "b.SLDPRT")
+        ext = self.m.IModelDocExtension()
+        with Env(SWMCP_READONLY="1"):
+            sw_guard.allow_scratch(copy)
+            self.addCleanup(sw_guard.end_scratch, copy)
+            self.assertEqual(ext.SaveAs3(copy, 0, 3), (True, 0, 0))
+            sw_guard.refuse_if_readonly("set_dim", self.m.IModelDoc2(copy))
+            for f in (lambda: ext.SaveAs3(other, 0, 3), lambda: sw_guard.refuse_if_readonly("set_dim"),
+                      lambda: sw_guard.refuse_if_readonly("set_dim", self.m.IModelDoc2(other))):
+                with self.assertRaises(sw_guard.ReadOnlyError):
+                    f()
+            sw_guard.end_scratch(copy)
+            with self.assertRaises(sw_guard.ReadOnlyError):
+                ext.SaveAs3(copy, 0, 3)
+        with Env(SWMCP_DENY_PATHS=self.tmp.name):
+            with self.assertRaises(sw_guard.DeniedPathError):
+                sw_guard.allow_scratch(copy)
+
     def test_errors_are_classified(self):
         e = core.classify("ReadOnlyError", "save_verified refused: this SolidWorks server is read-only "
                           "(SWMCP_READONLY). ...", "", "")

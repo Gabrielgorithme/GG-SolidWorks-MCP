@@ -7,7 +7,8 @@ Server-side write guard: read-only mode and a deny-path list.
       change or write a model (save_verified, save_watched, save_dirty, export_step, set_dim, rename,
       fillet_reapply, sketch_define, sketch_spline_redraw, sketch_delete_unused,
       backup_zip). open_doc opens read-only. Measuring, reading back and studies that
-      restore what they move (sweep) still work; nothing can be written to a CAD file.
+      restore what they move (sweep) still work; no CAD file is written but the throw-away
+      copy a helper works on (patch_audit, edit_test), which it deletes at the end.
       Meant for a second PC that only checks copies.
 
   SWMCP_DENY_PATHS=<dir1>;<dir2>   (os.pathsep-separated)
@@ -68,8 +69,33 @@ def denied(path):
     return False
 
 
-def refuse_if_readonly(what):
-    if readonly():
+_scratch = set()        # copies a helper made for itself: writing them is not writing the user's files
+
+
+def allow_scratch(path):
+    """A helper's own throw-away copy may be written and edited on a read-only server (never under a denied path)."""
+    check_write(path, "scratch copy")
+    _scratch.add(os.path.normcase(os.path.abspath(path)))
+
+
+def end_scratch(path):
+    _scratch.discard(os.path.normcase(os.path.abspath(path)))
+
+
+def is_scratch(path):
+    return bool(path) and isinstance(path, str) and os.path.normcase(os.path.abspath(path)) in _scratch
+
+
+def _path_of(doc):
+    try:
+        return doc.GetPathName()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def refuse_if_readonly(what, doc=None):
+    """doc: the document about to change; a helper's own scratch copy is allowed."""
+    if readonly() and not is_scratch(_path_of(doc)):
         raise ReadOnlyError(f"{what} refused: this SolidWorks server is read-only (SWMCP_READONLY). "
                             "Measure and read back only; edits and saves are done on the main PC.")
 
@@ -82,7 +108,8 @@ def check_write(path, what="write"):
 
 def check_model_write(path, what):
     """A CAD file write (save, save-as, export): refused when read-only or denied."""
-    refuse_if_readonly(what)
+    if not is_scratch(path):
+        refuse_if_readonly(what)
     check_write(path, what)
 
 

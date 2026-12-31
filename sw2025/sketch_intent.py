@@ -185,20 +185,45 @@ def _copy_open(d, tag):
     os.makedirs(folder, exist_ok=True)
     base = os.path.splitext(d.GetTitle())[0]
     path = os.path.join(folder, "%s_%s_%d.SLDPRT" % (tag, base, int(time.time() * 1000) % 10 ** 9))
-    sw_guard.check_write(path, "scratch copy")
-    r = _cast(d.Extension, "IModelDocExtension").SaveAs3(path, 0, 1 | 2, None, None, 0, 0)   # silent | copy
-    if not os.path.exists(path):
-        raise RuntimeError("copy not written: %s" % (r,))
-    H.swApp.DocumentVisible(False, 1)
+    sw_guard.allow_scratch(path)                            # also on a read-only server
     try:
-        return H.open_doc(path), path
-    finally:
-        H.swApp.DocumentVisible(True, 1)
+        r = _cast(d.Extension, "IModelDocExtension").SaveAs3(path, 0, 1 | 2, None, None, 0, 0)   # silent | copy
+        if not os.path.exists(path):
+            raise RuntimeError("copy not written: %s" % (r,))
+        H.swApp.DocumentVisible(False, 1)
+        try:
+            return H.open_doc(path), path
+        finally:
+            H.swApp.DocumentVisible(True, 1)
+    except BaseException:
+        sw_guard.end_scratch(path)
+        raise
+
+
+_left = []                                # copies that were still locked when their helper ended
 
 
 def _copy_close(c, path):
-    _H().swApp.CloseDoc(c.GetTitle())
-    os.remove(path)                       # the single file _copy_open wrote
+    """Never raises for the file: this runs after the result is ready, and SolidWorks (or a virus scanner) can hold a file for a moment."""
+    try:
+        _H().swApp.CloseDoc(c.GetTitle())
+    finally:
+        sw_guard.end_scratch(path)
+        _left.append(path)                # the single file _copy_open wrote
+        for k in range(5):
+            for p in list(_left):
+                try:
+                    os.remove(p)
+                    _left.remove(p)
+                except FileNotFoundError:
+                    _left.remove(p)
+                except OSError:
+                    pass
+            if path not in _left:
+                break
+            time.sleep(0.1 * (k + 1))
+        if path in _left:
+            print("note: scratch copy still locked, removed next time: %s" % path)
 
 
 def _vol(d):
@@ -407,9 +432,9 @@ def globals_set(doc, values):
     """Shared values (global variables): globals_set(d, {"Groove_W": 3, "Plate_T": 4.2}). mm.
     Link a dimension to one by giving "=Groove_W" as its value in sketch_from_intent, extrude_named...
     To change one later: globals_set again (it rebuilds)."""
-    sw_guard.refuse_if_readonly("globals_set")
     H = _H()
     d = H._doc(doc)
+    sw_guard.refuse_if_readonly("globals_set", d)
     was = H.swApp.ActiveDoc
     H.activate(d)                                           # SetEquation changes nothing in a document that is not the active one
     e = _eq(d)

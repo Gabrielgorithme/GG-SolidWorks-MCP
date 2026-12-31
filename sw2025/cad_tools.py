@@ -1547,9 +1547,9 @@ def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_
     value (driven, out of range, frozen feature...).
     value_mm / value_deg, or value in SI units (m, rad).
     Returns {name, old, new, unit, rebuild_ok, new_errors}. Nothing is saved."""
-    sw_guard.refuse_if_readonly("set_dim")
     H = _H()
     d = H._doc(doc)
+    sw_guard.refuse_if_readonly("set_dim", d)
     dm = _dim_obj(d, name)
     angular = dm.GetType() == 1
     if value is None:
