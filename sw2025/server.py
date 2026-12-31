@@ -275,6 +275,11 @@ def _fast_on(sw):
     return restore
 
 
+def _alive(sw, pid):
+    """The SolidWorks the script started with still answers: same process, no internal fault known."""
+    return pid is not None and _sw_pid(sw) == pid and not sw_fault.current(pid)
+
+
 def _sw_pid(sw):
     try:
         return int(sw.GetProcessID())
@@ -348,9 +353,9 @@ def _guard(fn):
     def wrapper(*a):
         try:
             return fn(*a)
-        except Exception as e:  # noqa: BLE001
+        except BaseException as e:  # noqa: BLE001 - SystemExit and the like too: what leaves the worker is never answered
             tb = traceback.format_exc()
-            err = core.classify(type(e).__name__, str(e), tb, signatures=_member_signatures, members=_members)
+            err = _restart_error(str(e)) if isinstance(e, sw_fault.InternalFault) else core.classify(type(e).__name__, str(e), tb, signatures=_member_signatures, members=_members)
             if err["kind"] == "script_error":
                 err["kind"] = "server_error"
             err["traceback"] = core.short_traceback(tb)
@@ -498,6 +503,9 @@ def _ping(_out=None):
 
 # ---------------------------------------------------------------- script
 def _run_script(code, fast, autocast, filename, out):
+    risk = core.crash_risk(code)
+    if risk:
+        return {"ok": False, "stdout": "", "error": risk}
     sw = _get_sw()
     h = _helpers(sw)
 
@@ -544,13 +552,16 @@ def _run_script(code, fast, autocast, filename, out):
     unwatch = sw_fault.watch(None if known else pid, filename)
     try:
         exec(compile(code, filename, "exec"), ns)
+    except SystemExit as e:  # raise SystemExit, sys.exit(): the script's own end, not an error
+        if e.code not in (None, 0):
+            notes.append(f"the script ended itself with: {e.code}"[:500])
     except (Exception, sw_fault.InternalFault) as e:  # noqa: BLE001
         tb = traceback.format_exc()
         if isinstance(e, sw_fault.InternalFault) or (sw_fault.is_fault(e) and sw_fault.enabled()):
             err = _restart_error(str(e), core.script_line(tb, filename))
         else:
             err = core.classify(type(e).__name__, str(e), tb, code, filename,
-                                signatures=_member_signatures, members=_members)
+                                signatures=_member_signatures, members=_members, alive=lambda: _alive(sw, pid))
         err["traceback"] = core.short_traceback(tb, filename)
     finally:
         fault = unwatch()

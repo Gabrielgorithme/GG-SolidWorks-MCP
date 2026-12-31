@@ -8,6 +8,7 @@ failed). The error table below is ranked by how often each cause happened; every
 says what to do next, so the agent does not retry a near-copy of the failing script.
 """
 
+import ast
 import difflib
 import json
 import math
@@ -112,6 +113,28 @@ def dumps(obj):
 
 # ---------------------------------------------------------------- errors
 SW_GONE_CODES = ("-2147417848", "-2147023174", "-2147417856", "-2147023170", "-2147220995")
+CRASH_CALLS = ("Operations", "Operations2")  # IBody2 booleans on body copies, in a loop: SolidWorks died (30 December 2026)
+
+
+def crash_risk(code):
+    """The error for a script that calls a method known to kill SolidWorks, or None. Read from the syntax tree, so a name in
+    a comment or a text does not count. Checked before anything runs; the toolbox's own calls are not concerned."""
+    try:
+        calls = [n for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr in CRASH_CALLS]
+    except (SyntaxError, ValueError):
+        return None                                      # compile() reports it, with its line
+    if not calls:
+        return None
+    n = min(calls, key=lambda c: c.lineno)
+    return {"kind": "crash_risk", "type": "CrashRisk", "line": n.lineno, "code": code_line(code, n.lineno) or None, "signature": None,
+            "message": f"IBody2.{n.func.attr} is refused in scripts: combining body copies has crashed SolidWorks.",
+            "hint": "Nothing ran. Measure a gap by distance: clearance(asm, a, b) or clearances(asm, a). For the volume of an overlap "
+                    "use interference(asm, a, others)."}
+
+
+CLOSED_CODES = ("-2147417848", "-2147220995")  # also what a closed document's objects answer
+CLOSED_TEXT = "disconnected from its clients"
 SW_GONE_TEXT = ("disconnected from its clients", "rpc server is unavailable", "system call failed",
                 "table des objets com actifs", "running object table", "introuvable dans la table")
 
@@ -230,10 +253,10 @@ def _called_methods(line):
 
 
 def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
-             signatures=None, members=None):
+             signatures=None, members=None, alive=None):
     """The envelope's error (see _classify); for a script that ran a file with exec(open(p).read()),
     whose lines Python cannot quote, the hint also says how to see the failing line."""
-    err = _classify(exc_type, message, tb_text, code, filename, signatures, members)
+    err = _classify(exc_type, message, tb_text, code, filename, signatures, members, alive)
     inner = inner_line(tb_text, filename)
     if inner and inner[0] == "<string>" and not inner[2] and err["kind"] != "sw_gone":
         err["hint"] = (err["hint"] or "") + (
@@ -243,12 +266,13 @@ def classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
 
 
 def _classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
-              signatures=None, members=None):
+              signatures=None, members=None, alive=None):
     """Turn an exception into {kind, type, line, code, message, hint, signature, helper}.
 
     signatures(method_name) -> str | None : signature(s) of that member in the type library
     members(interface) -> [names]          : members of an interface, for 'did you mean'
-    Both are optional callbacks given by the server; kept out so this stays pure.
+    alive() -> bool                        : the same SolidWorks still answers (asked only when an object is disconnected)
+    All are optional callbacks given by the server; kept out so this stays pure.
     """
     msg = str(message or "")
     tb = tb_text or ""
@@ -276,6 +300,12 @@ def _classify(exc_type, message, tb_text="", code="", filename="<sw_script>",
                 return s
         return None
 
+    # 0. one object gone, SolidWorks alive: the script kept something of a closed document
+    if alive and (any(c in msg for c in CLOSED_CODES) or CLOSED_TEXT in msg.lower()) and alive():
+        err.update(kind="object_closed", hint="SolidWorks is running; the document or feature this line uses was closed (or deleted). "
+                   "Get it again: d = active_doc(), or open_doc(path) if it is no longer open, then its features from the new d. Objects "
+                   "of a closed document stay dead, also those kept in state[...].")
+        return err
     # 1. SolidWorks gone: nothing else matters
     if any(c in full for c in SW_GONE_CODES) or any(t in low for t in SW_GONE_TEXT):
         err.update(kind="sw_gone", hint="SolidWorks crashed, hung or is not running. Do not retry the "
