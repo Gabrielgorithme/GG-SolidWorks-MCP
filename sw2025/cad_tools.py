@@ -61,7 +61,7 @@ __all__ = [
     # geometry
     "edge_info", "face_info", "find_edges", "find_faces",
     # outputs
-    "export_step",
+    "export_step", "check_older_version", "save_as_older",
     # agent upgrade 2026-12 (from 5,457 logged calls): lookups, measures, sweeps, results
     "comp", "comps", "dim", "set_dim", "mass", "bodies", "interference", "clearance",
     "clearances", "sweep", "rotate_about", "reload", "rename", "report",
@@ -1406,6 +1406,98 @@ def export_step(doc, path, ap214=True):
             "path": path, "kb": round(os.path.getsize(path) / 1024, 1) if os.path.exists(path) else None}
 
 
+def _year():
+    return 1992 + int(str(_H().swApp.RevisionNumber()).split(".")[0])  # 33 = 2025
+
+
+@_logged
+def check_older_version(doc=None, version=2025):
+    """Can this document be saved for an older SolidWorks (version = a year, one or two before
+    the running one)? Writes nothing and shows no dialog. Needs SolidWorks 2026 SP3 or later.
+    -> {ok, result, version, incompatibilities, warnings}, each [{message, action, object}]:
+    incompatibilities stop the save, warnings say what is lost."""
+    H = _H()
+    d = H._doc(doc)
+    ext = _cast(d.Extension, "IModelDocExtension")
+    if not hasattr(ext, "CheckVersionCompatibility"):
+        raise RuntimeError("check_older_version needs SolidWorks 2026 SP3 or later (IModelDocExtension.CheckVersionCompatibility); "
+                           f"this one is {_year()}")
+    back = _year() - int(version)
+    if back not in (1, 2):
+        raise ValueError(f"version {version}: SolidWorks {_year()} checks {_year() - 1} or {_year() - 2} only")
+    st, bad, warn = ext.CheckVersionCompatibility(back, 2, None, None)[:3]  # swSaveToVersion_e, 2 = NeverShow
+
+    def rows(items):
+        out = []
+        for i in items or ():
+            i = _cast(i, "IVersionCompatibilityItem")
+            o = i.IncompatibleObject
+            out.append({"message": i.Message, "action": i.Action, "object": str(getattr(o, "Name", None) or "") or None})
+        return out
+    bad = rows(bad)
+    return {"ok": st == 0 and not bad, "result": H.enum_name("swVersionCompatibilityResult_e", st), "version": int(version),
+            "incompatibilities": bad, "warnings": rows(warn)}
+
+
+@_logged
+def save_as_older(doc, path, version=2025):
+    """Write a COPY of the document as a file an older SolidWorks can open (version = its year). The open document and
+    its file do not change. Only new files: FileExistsError, before anything is written, when one is already there.
+    An assembly or a drawing needs its parts in the old format too: each is written as a new file "<name>_<year>" in the
+    folder of `path`, and the copy uses those, not the originals (parts inside the assembly file stay inside it).
+    Try check_older_version first where it exists. -> {ok, path, version, saved_version, errors, warnings,
+    references: [{from, to, written}]}. ok: every file was written and `path` reads back as that version."""
+    H = _H()
+    d = H._doc(doc)
+    path, code = os.path.abspath(path), 18000 + 1000 * (int(version) - 2025)  # as in ISldWorks.VersionHistory
+    if int(version) >= _year():
+        raise ValueError(f"version {version} is not older than this SolidWorks ({_year()})")
+    title, ext = os.path.splitext(os.path.basename(d.GetPathName()))
+    if not title:
+        raise ValueError(f"{d.GetTitle()} was never saved: save it first")
+    if os.path.splitext(path)[1].lower() != ext.lower():
+        raise ValueError(f"{path} must end in {ext}")
+    folder = os.path.dirname(path)
+    x = _cast(d.Extension, "IModelDocExtension")
+    adv = _cast(x.GetAdvancedSaveAsOptions(1 | 2 | 4), "IAdvancedSaveAsOptions")  # virtual, Toolbox and broken references too
+    adv.SaveAllAsCopy = True
+    adv.SaveAsPreviousVersion = code
+    _ids, was, was_in = adv.GetItemsNameAndPath()
+    adv.SetPrefixSuffixToAll("", f"_{int(version)}")
+    ids, names, dirs = (list(v or ()) for v in adv.GetItemsNameAndPath())
+    top = next((i for i, n in enumerate(was or ()) if os.path.splitext(n)[0].lower() == title.lower()), 0)
+    refs, targets = [], [path]
+    for i, n in enumerate(names):
+        if i == top:
+            names[i], dirs[i] = os.path.basename(path), folder
+        elif "^" in n:                      # a virtual component: no file of its own
+            names[i] = dirs[i] = None
+        else:
+            n = n if os.path.splitext(n)[1].lower() in _DOC_TYPES else n + os.path.splitext(was[i])[1]
+            names[i], dirs[i] = n, folder
+            targets.append(os.path.join(folder, n))
+            refs.append({"from": os.path.join(was_in[i] or "", was[i]), "to": targets[-1]})
+    for p in targets:
+        sw_guard.check_model_write(p, "save_as_older")
+    low = [p.lower() for p in targets]
+    twice = sorted({p for p in targets if low.count(p.lower()) > 1})
+    if twice:
+        raise ValueError(f"two references would get the same file: {twice}")
+    there = [p for p in targets if os.path.exists(p)]
+    if there:
+        raise FileExistsError(f"save_as_older writes new files only; already there: {there}")
+    if ids:
+        st = adv.ModifyItemsNameAndPath(ids, names, dirs)
+        if st:
+            raise RuntimeError(f"SolidWorks refused the new names: {H.enum_name('swSaveItemsPathError_e', st)}; nothing was written")
+    ok, err, warn = x.SaveAs3(path, 0, 1 | 2, None, adv, 0, 0)[:3]  # silent | copy
+    for r in refs:
+        r["written"] = os.path.exists(r["to"])
+    got = sw_version.file_year(path) if os.path.exists(path) else None
+    return {"ok": bool(ok) and got is not None and got <= int(version) and all(r["written"] for r in refs), "path": path,
+            "version": int(version), "saved_version": got, "errors": err, "warnings": warn, "references": refs}
+
+
 # ================================================================ agent upgrade (2026-12)
 # From 5,457 logged agent calls (12-03..12-21). Each helper replaces an idiom that
 # agents rewrote by hand (count of scripts in brackets) and that often failed. They
@@ -1459,6 +1551,21 @@ def comps(asm=None, pattern=None, top_only=False, resolved_only=False):
     return out
 
 
+def _comp_by_name(asm, key):
+    """The component of that exact full name, asked for directly (2027), or None: not there, not this version, or
+    SolidWorks found another one than named (then the caller's own search decides, and can say 'ambiguous')."""
+    if not re.search(r"-\d+$", key):
+        return None
+    a, _d = _H()._asm(asm)
+    if not hasattr(a, "GetComponentByName2"):
+        return None
+    try:
+        c = _cast(a.GetComponentByName2(key, False), "IComponent2")
+        return c if c is not None and c.Name2 == key else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def comp(name_or_asm=None, name=None):
     """One component by name: comp("Tensioner-1"), comp("A. Slider-1/FrontLock-1"),
     comp(asm, "FrontLock-1"), or comp("FrontLock") when there is one instance.
@@ -1472,9 +1579,12 @@ def comp(name_or_asm=None, name=None):
     if not isinstance(name, str):
         return _cast(name, "IComponent2")
     H = _H()
+    key = name.replace("\\", "/")
+    found = _comp_by_name(asm, key)
+    if found is not None:
+        return found
     allc = H.components(asm)
     names = [c.Name2 or "" for c in allc]
-    key = name.replace("\\", "/")
     low = key.lower()
     tests = (
         lambda n: n == key,
@@ -1580,6 +1690,7 @@ def set_dim(doc=None, name=None, value_mm=None, value_deg=None, value=None, all_
     H = _H()
     d = H._doc(doc)
     sw_guard.refuse_if_readonly("set_dim", d)
+    sw_version.refuse_if_frozen(d, "set_dim")
     dm = _dim_obj(d, name)
     angular = dm.GetType() == 1
     if value is None:

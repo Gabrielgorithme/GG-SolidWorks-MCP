@@ -68,6 +68,15 @@ def _major(history):
     return max(codes) if codes else None
 
 
+def file_year(path):
+    """2025 for a file last saved by SolidWorks 2025, read from the file, or None."""
+    try:
+        code = _major(_state["sw"].VersionHistory(path))
+    except Exception:  # noqa: BLE001
+        return None
+    return 2025 + (code - 18000) // 1000 if code is not None and code >= 12000 else None
+
+
 def _older_file(path, d):
     """The file on disk was last saved by an older release than the one that holds document d."""
     try:
@@ -93,6 +102,17 @@ def converted(d):
     except Exception:  # noqa: BLE001
         pass
     return _older_file(path, d)
+
+
+def refuse_if_frozen(d, what):
+    """SolidWorks 2027 can freeze a whole model; an edit would then fail without a clear reason. No effect before 2027."""
+    try:
+        frozen = _ext(d).IsFrozen()
+    except Exception:  # noqa: BLE001 - before 2027
+        return
+    if frozen is True:
+        raise RuntimeError(f"{what} refused: {d.GetTitle()} is a frozen model. If the user agrees, unfreeze it first: "
+                           "cast(d.Extension, 'IModelDocExtension').UnFreeze(0)")
 
 
 # ---------------------------------------------------------------- saving

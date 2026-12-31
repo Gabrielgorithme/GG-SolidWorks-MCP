@@ -129,6 +129,111 @@ class Helpers(unittest.TestCase):
             ct.comp("Tensionr-1")
         self.assertIn("Tensioner-1", str(cm.exception))
 
+    def test_comp_asks_solidworks_first_where_it_can(self):
+        H, asked = sys.modules["sw_helpers"], []
+        asm = types.SimpleNamespace(answer=None)
+
+        def by_name(name, top_only):
+            asked.append((name, top_only))
+            return asm.answer
+        asm.GetComponentByName2 = by_name
+        H._asm = lambda a=None: (asm, self.doc)
+        asm.answer, listed = Comp("A. Slider-1/FrontLock-2"), H.components
+        H.components = lambda *a, **k: self.fail("the whole list was read")
+        self.assertIs(ct.comp("A. Slider-1/FrontLock-2"), asm.answer)
+        self.assertEqual(asked, [("A. Slider-1/FrontLock-2", False)])
+        H.components = listed
+        self.assertEqual(ct.comp("PlateArm-1").Name2, "A. Arm-1/PlateArm-1")     # it answered with another one
+        asm.answer = None
+        self.assertEqual(ct.comp("Cam-1").Name2, "Cam-1")
+
+    def older(self, tmp, refs=(("Pin.SLDPRT", "C:\\lib"), ("Clip^Asm", "")), saves=True, major=35):
+        """The mock document as C:\\j\\Asm.SLDASM whose advanced save really writes the files. -> the options object."""
+        H, disk = sys.modules["sw_helpers"], {}
+        H.swApp.RevisionNumber = lambda: f"{major}.1.0"
+        H.swApp.VersionHistory = lambda p: disk.get(p)
+        ct.sw_version.bind(H.swApp, H.cast)
+        self.addCleanup(ct.sw_version.bind, None, None)
+
+        class Adv:
+            ids, names, dirs, suffix, SaveAsPreviousVersion = [0, 1, 2], ["Asm.SLDASM", *(r[0] for r in refs)], ["C:\\j", *(r[1] for r in refs)], "", 0
+
+            def SetPrefixSuffixToAll(self, _pre, suf):
+                self.names = [self.names[0], *(suf.join(os.path.splitext(n)) for n in self.names[1:])]
+
+            def GetItemsNameAndPath(self):
+                return tuple(self.ids), tuple(self.names), tuple(self.dirs)
+
+            def ModifyItemsNameAndPath(self, ids, names, dirs):
+                self.new = [(n, d) for n, d in zip(names, dirs)]
+                return 0
+        adv = Adv()
+
+        def save(path, version, options, export, a, e, w):
+            if not saves:
+                return False, 1, 0
+            for n, d in a.new:
+                if n:
+                    p = os.path.join(d, n)
+                    with open(p, "w"):
+                        pass
+                    disk[p] = ("17000[1]", f"{a.SaveAsPreviousVersion}[1]")
+            return True, 0, 0
+        self.doc.GetPathName = lambda: "C:\\j\\Asm.SLDASM"
+        self.doc.Extension = types.SimpleNamespace(GetAdvancedSaveAsOptions=lambda o: adv, SaveAs3=save)
+        return adv
+
+    def test_save_as_older_writes_new_files_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            adv, out = self.older(tmp), os.path.join(tmp, "Asm_old.SLDASM")
+            r = ct.save_as_older(self.doc, out)
+            self.assertEqual((r["ok"], r["saved_version"], adv.SaveAsPreviousVersion, adv.SaveAllAsCopy), (True, 2025, 18000, True))
+            self.assertEqual(r["references"], [{"from": "C:\\lib\\Pin.SLDPRT", "to": os.path.join(tmp, "Pin_2025.SLDPRT"), "written": True}])
+            self.assertEqual(adv.new[2], (None, None))
+            os.remove(out)                                     # the part of the first copy is still there
+            adv = self.older(tmp)
+            with self.assertRaisesRegex(FileExistsError, "Pin_2025"):
+                ct.save_as_older(self.doc, out)
+            self.assertFalse(hasattr(adv, "new"))
+
+    def test_save_as_older_refuses_and_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.older(tmp, refs=(("Pin.SLDPRT", "C:\\a"), ("Pin.SLDPRT", "C:\\b")))
+            with self.assertRaisesRegex(ValueError, "same file"):
+                ct.save_as_older(self.doc, os.path.join(tmp, "x.SLDASM"))
+            for path, version in (("x.SLDPRT", 2025), ("x.SLDASM", 2027)):
+                with self.assertRaises(ValueError):
+                    ct.save_as_older(self.doc, os.path.join(tmp, path), version)
+            self.older(tmp, saves=False)
+            self.assertFalse(ct.save_as_older(self.doc, os.path.join(tmp, "x.SLDASM"))["ok"])
+
+    def test_check_older_version(self):
+        H, asked = sys.modules["sw_helpers"], []
+        item = types.SimpleNamespace(Message="new kind of fillet", Action="remove it", IncompatibleObject=types.SimpleNamespace(Name="Fillet3"))
+
+        def check(*a):
+            asked.append(a[:2])
+            return 1, (item,), None
+        self.doc.Extension = types.SimpleNamespace(CheckVersionCompatibility=check)
+        H.swApp.RevisionNumber = lambda: "35.0.0"
+        r = ct.check_older_version(self.doc)
+        self.assertEqual((r["ok"], r["incompatibilities"][0]["object"], r["warnings"]), (False, "Fillet3", []))
+        ct.check_older_version(self.doc, 2026)
+        self.assertEqual(asked, [(2, 2), (1, 2)])                  # releases back, never a dialog
+        with self.assertRaises(ValueError):
+            ct.check_older_version(self.doc, 2024)
+        self.doc.Extension = types.SimpleNamespace()               # 2025
+        with self.assertRaisesRegex(RuntimeError, "2026 SP3"):
+            ct.check_older_version(self.doc, 2024)
+
+    def test_edit_of_a_frozen_model(self):
+        vals = self.dimension()
+        self.doc.Extension = types.SimpleNamespace(IsFrozen=lambda: True)
+        with self.assertRaisesRegex(RuntimeError, "frozen"):
+            ct.set_dim(None, "D1@S", value_mm=30)
+        self.assertEqual(vals["Short"], 0.010)
+
     def test_comps_pattern(self):
         self.assertEqual(len(ct.comps(None, r"frontlock")), 2)
 

@@ -37,6 +37,7 @@ if _here not in sys.path:
     sys.path.insert(0, _here)
 import sw_guard  # noqa: E402
 import sw_hidden  # noqa: E402
+import sw_version  # noqa: E402
 
 __all__ = ["sketch_quality", "sketch_quality_table", "sketch_from_intent", "sketch_edit", "sketch_ref", "globals_set", "fold_delete",
            "extrude_named", "revolve_named", "sweep_named", "fillet_named", "plane_named", "plane_facing",
@@ -435,6 +436,7 @@ def globals_set(doc, values):
     H = _H()
     d = H._doc(doc)
     sw_guard.refuse_if_readonly("globals_set", d)
+    sw_version.refuse_if_frozen(d, "globals_set")
     was = H.swApp.ActiveDoc
     H.activate(d)                                           # SetEquation changes nothing in a document that is not the active one
     e = _eq(d)
@@ -897,6 +899,7 @@ def sketch_edit(doc, name, remove=(), points=None, entities=None, relations=(), 
     a point that stays ("Arc38.start": (16, 7)): needed when a line has two possible tangent points. Existing dimensions and relations stay. Change a value with set_dim, not here. Ends fully defined or raises: then reload the
     document (reload(doc, discard=True)), the sketch is half edited. Rebuild and read whats_wrong(doc) afterwards."""
     sw_guard.refuse_if_readonly("sketch_edit")
+    sw_version.refuse_if_frozen(_H()._doc(doc), "sketch_edit")
     f = _H().feature(_H()._doc(doc), name)
     if f is None:
         raise LookupError("no sketch %r" % name)
@@ -1508,6 +1511,7 @@ def fold_delete(doc, name, with_children=()):
     sw_guard.refuse_if_readonly("fold_delete")
     H = _H()
     d = H._doc(doc)
+    sw_version.refuse_if_frozen(d, "fold_delete")
     f = H.feature(d, name)
     if f is None:
         raise LookupError("no feature %r" % name)
