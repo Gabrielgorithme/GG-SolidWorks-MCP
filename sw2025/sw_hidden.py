@@ -197,6 +197,10 @@ def describe_docs(sw, cast):
     """[{title, path, dirty, visible, ours}] of every open document. ours = a script opened it and nobody has put
     it in a window since (a visible one that no script left visible may have been taken over by the user).
     converted: True is added to a dirty one that was made in an older SolidWorks and not saved since."""
+    return [row for row, _d in _described(sw, cast)]
+
+
+def _described(sw, cast):
     rows, out = read_ledger(_pid(sw)), []
     for k, d in open_keys(sw, cast).items():
         vis = bool(d.Visible)
@@ -204,7 +208,7 @@ def describe_docs(sw, cast):
                "ours": k in rows and (not vis or bool(rows[k].get("shown")))}
         if row["dirty"] and sw_version.converted(d):
             row["converted"] = True
-        out.append(row)
+        out.append((row, d))
     return out
 
 
@@ -221,18 +225,19 @@ def close_own(sw, cast, discard=False, look=True):
     then nothing is saved. -> {closed, left_unsaved, not_ours} (titles). For documents from an older SolidWorks also
     converted (closed without saving: nothing but the conversion was found in them), not_checked (what that does not
     cover) and why_left {title: reason}."""
-    closed, unsaved_, converted, why_left = [], [], [], {}
-    for _ in range(500):
-        rows = [r for r in describe_docs(sw, cast) if r["ours"] and r["title"] not in unsaved_ + closed]
+    closed, unsaved_, converted, why_left, rows = [], [], [], {}, None
+    while True:
+        if rows is None:                                       # only a real close changes the list
+            rows = [x for x in _described(sw, cast) if x[0]["ours"] and x[0]["title"] not in unsaved_ + closed]
+            # a drawing or an assembly before what it uses: closing it unloads its parts
+            rows.sort(key=lambda x: {".slddrw": 0, ".sldasm": 1}.get(os.path.splitext(x[0]["path"])[1].lower(), 2))
         if not rows:
             break
-        # a drawing or an assembly before what it uses: closing it unloads its parts
-        rows.sort(key=lambda r: {".slddrw": 0, ".sldasm": 1}.get(os.path.splitext(r["path"])[1].lower(), 2))
-        r = rows[0]
+        r, d = rows.pop(0)
         if r["dirty"] and not discard:
             kind = sw_version.EDITED
             if r.get("converted"):
-                kind, why = unsaved(open_keys(sw, cast)[_norm(r["path"])], look)
+                kind, why = unsaved(d, look)
                 if kind == sw_version.CONVERTED:
                     converted.append(r["title"])
                 else:
@@ -242,6 +247,7 @@ def close_own(sw, cast, discard=False, look=True):
                 continue
         sw.CloseDoc(r["title"])
         closed.append(r["title"])
+        rows = None
     _ledger_update(sw, cast)
     left = describe_docs(sw, cast)
     out = {"closed": closed, "left_unsaved": unsaved_, "not_ours": [r["title"] for r in left if not r["ours"]]}

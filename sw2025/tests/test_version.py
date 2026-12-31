@@ -324,6 +324,29 @@ class Closes(Base):
         self.sw.CloseDoc("top.sldasm")
         self.assertIn("edited by set_dim", self.end()["left_open"][0])
 
+    def test_the_documents_left_are_listed_once(self):
+        paths = [f"C:\\j\\p{i}.sldprt" for i in range(60)]
+        self.sw.old |= set(paths)
+        for p in paths:
+            self.sw._add(p, False)
+        self.open(B)
+        hid._ledger_update(self.sw, cast, [hid._norm(p) for p in paths])
+        asked, real = [], self.sw.GetDocuments
+        with mock.patch.object(self.sw, "GetDocuments", lambda: asked.append(1) or real(), create=True):
+            r = hid.close_own(self.sw, cast)
+        self.assertEqual((len(r["left_unsaved"]), r["closed"]), (60, ["b.sldprt"]))
+        self.assertLess(len(asked), 12)
+
+    def test_more_parts_than_are_read_stay_open_with_the_reason(self):
+        paths, add = [f"C:\\j\\p{i}.sldprt" for i in range(5)], self.sw._add
+        self.sw.old |= set(paths)
+        self.sw._add = lambda p, v: [add(x, False) for x in [p, *(paths if p == TOP else ())]][0]
+        with mock.patch.object(ver, "MAX_NOTED", 3):
+            self.open(TOP)
+            self.sw.CloseDoc("top.sldasm")
+        self.assertEqual(len(self.sw.all), 4)               # master.sldprt and one more were read and closed
+        self.assertIn("no reading", hid.close_own(self.sw, cast)["why_left"]["p4.sldprt"])
+
     def test_marked_in_the_list(self):
         self.open(A), self.open(B)
         self.assertEqual([r.get("converted") for r in hid.describe_docs(self.sw, cast)], [True, None])
