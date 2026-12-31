@@ -20,13 +20,13 @@ import os
 import re
 from contextlib import contextmanager
 
-CAD = (".sldprt", ".sldasm", ".slddrw", ".sldlfp", ".prtdot", ".asmdot", ".drwdot")
+CAD = (".sldprt", ".sldasm", ".slddrw", ".sldlfp", ".sldftp", ".prtdot", ".asmdot", ".drwdot")
 COPY, REFERENCES = 2, 4          # swSaveAsOptions_Copy, swSaveAsOptions_SaveReferenced
 MAX_NOTED = 60                   # documents read after one open; the rest are never closed as "only converted"
 CLEAN, CONVERTED, EDITED, UNKNOWN = "clean", "converted", "edited", "unknown"
 NOT_SEEN = "colours of faces and features, annotation texts and display states are not checked"
 
-_state = {"sw": None, "cast": None, "allow": 0}
+_state = {"sw": None, "cast": None, "allow": 0, "old": None}
 _seen = {}                       # document key -> its reading right after the conversion
 
 
@@ -38,7 +38,7 @@ def bind(sw, cast):
     """Done by the server for each script: an override left open by an earlier one ends here."""
     if _state["sw"] is not sw:
         _seen.clear()
-    _state.update(sw=sw, cast=cast, allow=0)
+    _state.update(sw=sw, cast=cast, allow=0, old=None)
 
 
 def _cast(o, name):
@@ -132,33 +132,62 @@ def _used_by(d):
     but in SolidWorks 2027 it answered "Bad variable type" and then faulted (see swmcp_core.crash_risk)."""
     if d.GetType() == 2:
         return {_norm(_cast(c, "IComponent2").GetPathName()) for c in _cast(d, "IAssemblyDoc").GetComponents(False) or ()}
-    used, v = set(), _cast(d, "IDrawingDoc").GetFirstView()
-    while v is not None:
-        v = _cast(v, "IView")
-        used.add(v.GetReferencedModelName() or "")
-        v = v.GetNextView()
+    # GetViews: every sheet. GetFirstView walks the sheet in front only
+    used = {_cast(v, "IView").GetReferencedModelName() or ""
+            for sheet in _cast(d, "IDrawingDoc").GetViews() or () for v in sheet}
     for p in [p for p in used if p]:
-        used.update((_state["sw"].GetDocumentDependencies2(p, True, True, False) or ())[1::2])
+        parts = (_state["sw"].GetDocumentDependencies2(p, True, True, False) or ())[1::2]
+        if not parts and p.lower().endswith(".sldasm"):
+            raise LookupError(f"no answer about what {p} uses")
+        used.update(parts)
     return {_norm(p) for p in used}
 
 
-def _references(d):
-    """Paths of the open documents this one uses that a save could upgrade with it."""
-    own, old = _norm(d.GetPathName()), []
+def _answer(ask, doubt):
     try:
-        for x in _state["sw"].GetDocuments() or ():
+        return ask()
+    except Exception:  # noqa: BLE001
+        return doubt
+
+
+def old_open():
+    """Paths of the open documents made in an older version that a save could write. Not one opened read-only (Toolbox, a
+    supplier's part): SolidWorks does not write it. One that does not say whether it is modified or read-only counts."""
+    if _state["old"] is not None:
+        return _state["old"]
+    out = []
+    for x in _answer(lambda: _state["sw"].GetDocuments(), None) or ():
+        try:
             x = _cast(x, "IModelDoc2")
-            if _norm(x.GetPathName()) != own and x.GetSaveFlag() and converted(x):
-                old.append(x.GetPathName())
-    except Exception:  # noqa: BLE001 - no application bound
-        return []
+            path = x.GetPathName()
+        except Exception:  # noqa: BLE001 - closing: the others still count
+            continue
+        if _answer(lambda: x.GetSaveFlag(), True) and not _answer(lambda: x.IsOpenedReadOnly(), False) and converted(x):
+            out.append(path)
+    return out
+
+
+@contextmanager
+def one_reading():
+    """The old open documents are read once for the block (many saves one after the other, nothing opened between)."""
+    _state["old"] = old_open()
+    try:
+        yield
+    finally:
+        _state["old"] = None
+
+
+def _references(d):
+    """Paths of the open documents this one uses that a save could upgrade with it. In doubt, all the old ones."""
+    own = _norm(d.GetPathName())
+    old = [p for p in old_open() if _norm(p) != own]
     if not old:
         return []
     try:
         used = _used_by(d)
-    except Exception:  # noqa: BLE001 - not readable: count them all
+    except Exception:  # noqa: BLE001 - not readable
         return old
-    return [p for p in old if _norm(p) in used]
+    return [p for p in old if _norm(p) in used] if any(used) else old
 
 
 def would_upgrade(d, target=None, options=0):

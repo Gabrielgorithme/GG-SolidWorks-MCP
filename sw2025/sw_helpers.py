@@ -297,19 +297,20 @@ def save_dirty(dry_run=False, upgrade=False):
     todo = [d for d in docs() if d.GetSaveFlag() and d.GetPathName()]
     todo.sort(key=lambda d: order.get(d.GetType(), 3))
     out = []
-    for d in todo:
-        try:
-            if not upgrade:
-                sw_version.check_save(d, "save_dirty")
-        except sw_version.UpgradeRefused as e:
-            out.append({"document": d.GetPathName(), "ok": None if dry_run else False, "refus": str(e)})
-            continue
-        if dry_run:
-            out.append({"document": d.GetPathName(), "ok": None})
-            continue
-        with sw_version.allow_upgrade():  # vérifié juste au-dessus, ou demandé
-            ok, err, warn = d.Save3(C.swSaveAsOptions_Silent, 0, 0)  # Errors/Warnings sont inout
-        out.append({"document": d.GetPathName(), "ok": bool(ok), "erreurs": err, "avertissements": warn})
+    with sw_version.one_reading():  # la liste des documents anciens est lue une seule fois
+        for d in todo:
+            try:
+                if not upgrade:
+                    sw_version.check_save(d, "save_dirty")
+            except sw_version.UpgradeRefused as e:
+                out.append({"document": d.GetPathName(), "ok": None if dry_run else False, "refus": str(e)})
+                continue
+            if dry_run:
+                out.append({"document": d.GetPathName(), "ok": None})
+                continue
+            with sw_version.allow_upgrade():  # vérifié juste au-dessus, ou demandé
+                ok, err, warn = d.Save3(C.swSaveAsOptions_Silent, 0, 0)  # Errors/Warnings sont inout
+            out.append({"document": d.GetPathName(), "ok": bool(ok), "erreurs": err, "avertissements": warn})
     return out
 
 

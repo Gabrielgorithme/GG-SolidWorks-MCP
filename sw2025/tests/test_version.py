@@ -158,6 +158,55 @@ class Saves(Base):
         d.Save3(1, 0, 0)
         self.assertEqual(d.saved, 1)
 
+    def test_an_old_part_opened_read_only_does_not_block_the_assembly(self):
+        d = self.open(TOP)
+        d.Extension.used = (MASTER,)
+        self.sw.GetOpenDocumentByName(MASTER).IsOpenedReadOnly = lambda: True
+        d.Save3(1, 0, 0)
+        self.assertEqual(d.saved, 1)
+
+    def test_a_document_that_does_not_answer_hides_no_other(self):
+        d = self.open(TOP)
+        d.Extension.used = (MASTER,)
+        master, real = self.sw.GetOpenDocumentByName(MASTER), self.sw.GetDocuments
+        dead = types.SimpleNamespace(GetPathName=mock.Mock(side_effect=RuntimeError("closing")))
+        for silent in ((), ("GetSaveFlag", "IsOpenedReadOnly")):
+            for name in silent:
+                setattr(master, name, mock.Mock(side_effect=RuntimeError("busy")))
+            with mock.patch.object(self.sw, "GetDocuments", lambda: (dead, *real()), create=True), \
+                    self.assertRaises(ver.UpgradeRefused) as cm:
+                d.Save3(1, 0, 0)
+            self.assertIn(MASTER, str(cm.exception))
+
+    def test_what_is_used_is_not_known(self):
+        d = self.open(TOP)
+        for used in ((), ("",)):                            # nothing, or components without a path
+            d.Extension.used = used
+            with self.assertRaises(ver.UpgradeRefused):
+                d.Save3(1, 0, 0)
+        self.sw.CloseDoc("top.sldasm")
+        d.Save3(1, 0, 0)                                    # no old document open: nothing to doubt
+
+    def test_a_drawing_counts_the_views_of_every_sheet(self):
+        self.open(A)
+        view = lambda p: types.SimpleNamespace(GetReferencedModelName=lambda: p)  # noqa: E731
+        sheets, uses = [[view(""), view(B)], [view(""), view(TOP)]], {TOP: ("a", A)}
+        draw = types.SimpleNamespace(GetPathName=lambda: "C:\\j\\d.slddrw", GetType=lambda: 3, GetViews=lambda: sheets,
+                                     GetFirstView=lambda: types.SimpleNamespace(GetReferencedModelName=lambda: B,
+                                                                                GetNextView=lambda: None))
+        self.sw.GetDocumentDependencies2 = lambda p, *_a: uses.get(p)
+        self.assertEqual(ver.would_upgrade(draw), [A])
+        uses[TOP] = None                                    # an assembly that says nothing of its parts: a doubt
+        self.assertEqual(ver.would_upgrade(draw), [A])
+        uses[TOP] = ("b", B)
+        self.assertEqual(ver.would_upgrade(draw), [])
+
+    def test_form_tool(self):
+        p = "C:\\j\\louver.sldftp"
+        self.sw.old.add(p)
+        with self.assertRaises(ver.UpgradeRefused):
+            self.open(p).Save3(1, 0, 0)
+
     def test_the_member_that_writes_the_converted_file(self):
         self.mod.ISldWorks.CheckpointConvertedDocument = lambda self, DocName: "written"
         sw_guard.uninstall(self.mod)
@@ -255,6 +304,21 @@ class Helpers(Base):
             self.assertIn("older SolidWorks", r[A]["refus"])
             H.save_dirty(upgrade=True)
         self.assertEqual(a.saved, 1)
+
+    def test_save_dirty_reads_the_open_documents_once(self):
+        tops, asked, real = [self.mod.IAssemblyDoc(self.sw, f"C:\\j\\s{i}.sldasm", False) for i in range(20)], [], self.sw.GetDocuments
+        for d in tops:
+            d.dirty = True
+        with mock.patch.object(H, "docs", lambda: tops), \
+                mock.patch.object(self.sw, "GetDocuments", lambda: asked.append(1) or real(), create=True):
+            H.save_dirty(dry_run=True)
+            n = len(asked)
+            H.save_dirty()
+        self.assertLessEqual(n, 1)
+        self.assertEqual([d.saved for d in tops], [1] * 20)
+        self.open(TOP).Extension.used = (MASTER,)           # read again afterwards
+        with self.assertRaises(ver.UpgradeRefused):
+            self.sw.GetOpenDocumentByName(TOP).Save3(1, 0, 0)
 
     def test_close_doc(self):
         self.assertTrue(ct.close_doc(self.open(A)))
